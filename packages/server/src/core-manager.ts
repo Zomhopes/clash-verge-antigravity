@@ -1,0 +1,328 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { closeSync, existsSync, openSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { LAUNCH_AGENT_LABEL, type CoreHostingMode, type CoreStatus, type Settings } from '@clash-verge/shared';
+import { stringify } from 'yaml';
+import { controllerAddress, MihomoApiClient } from './mihomo-api.js';
+import { ensureAppDirs, ensureGeoAssets, GEO_ASSETS, resolveActiveMihomoBinary, type AppPaths } from './paths.js';
+import { PluginStore, writeFileAtomic } from './store.js';
+
+export interface LaunchCtlExecutor {
+  (args: string[]): Promise<{ stdout: string }>;
+}
+
+export interface DaemonDelegate {
+  start(settings: Settings, binaryPath: string, workDir: string, configPath: string): Promise<number>;
+  stop(): Promise<void>;
+  getPid(): Promise<number | undefined>;
+}
+
+const exec = promisify(execFile);
+const xmlEntities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+
+export function generateLaunchAgentPlist(binaryPath: string, workDir: string, configPath: string): string {
+  const string = (value: string) => `<string>${value.replace(/[&<>"']/g, (char) => xmlEntities[char]!)}</string>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>${string(LAUNCH_AGENT_LABEL)}
+  <key>ProgramArguments</key>
+  <array>${[binaryPath, '-d', workDir, '-f', configPath].map(string).join('')}</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key>${string(join(workDir, 'mihomo.stdout.log'))}
+  <key>StandardErrorPath</key>${string(join(workDir, 'mihomo.stderr.log'))}
+</dict>
+</plist>
+`;
+}
+
+function signal(pid: number, value: NodeJS.Signals | 0): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  try {
+    process.kill(pid, value);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+export class CoreManager {
+  private readonly store: PluginStore;
+  private readonly launchctl: LaunchCtlExecutor;
+  private readonly daemonDelegate?: DaemonDelegate;
+  private readonly domain = `gui/${process.getuid?.() ?? 0}`;
+  private readonly service = `${this.domain}/${LAUNCH_AGENT_LABEL}`;
+  private child?: ChildProcess;
+  private settings?: Settings;
+  private pending = Promise.resolve();
+
+  constructor(private readonly paths: AppPaths, options?: {
+    launchctl?: LaunchCtlExecutor;
+    daemonDelegate?: DaemonDelegate;
+  }) {
+    this.store = new PluginStore(paths);
+    this.launchctl = options?.launchctl ?? ((args) => exec('launchctl', args, { timeout: 5000 }));
+    this.daemonDelegate = options?.daemonDelegate;
+  }
+
+  generateLaunchAgentPlist(binaryPath: string, workDir: string, configPath: string): string {
+    return generateLaunchAgentPlist(binaryPath, workDir, configPath);
+  }
+
+  async validateConfig(configPath: string): Promise<{ ok: boolean; output: string }> {
+    ensureAppDirs(this.paths);
+    ensureGeoAssets(this.paths);
+    try {
+      const { stdout, stderr } = await exec(resolveActiveMihomoBinary(this.paths),
+        ['-d', this.paths.mihomoWorkDir, '-t', '-f', configPath], { timeout: 10000, killSignal: 'SIGKILL' });
+      return { ok: true, output: stdout + stderr };
+    } catch (error) {
+      const failure = error as Error & { stdout?: string; stderr?: string };
+      return { ok: false, output: [failure.stdout, failure.stderr].filter(Boolean).join('') || failure.message };
+    }
+  }
+
+  private serialize<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(action);
+    this.pending = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private desiredMode(settings: Settings): CoreHostingMode {
+    if (settings.tun.enable && this.daemonDelegate) return 'launch_daemon';
+    return settings.silentDaemon ? 'launch_agent' : 'embedded';
+  }
+
+  private api(settings: Settings): MihomoApiClient {
+    return new MihomoApiClient(() => ({
+      host: settings.controllerHost, port: settings.controllerPort, secret: settings.controllerSecret
+    }));
+  }
+
+  private async agentStatus(): Promise<{ loaded: boolean; pid?: number }> {
+    try {
+      const { stdout } = await this.launchctl(['print', this.service]);
+      const pid = /^\s*pid\s*=\s*(\d+)/m.exec(stdout)?.[1];
+      return { loaded: true, pid: pid ? Number(pid) : undefined };
+    } catch {
+      return { loaded: false };
+    }
+  }
+
+  private async embeddedPid(settings?: Settings, knownVersion?: string): Promise<number | undefined> {
+    if (this.child?.pid) return this.child.pid;
+    const lock = this.store.readLock();
+    if (lock?.hostingMode !== 'embedded' || !signal(lock.pid, 0)) return undefined;
+    try {
+      const { stdout } = await exec('/bin/ps', ['-ww', '-p', String(lock.pid), '-o', 'command='], { timeout: 1000 });
+      return stdout.trim() === `${lock.binaryPath} -d ${this.paths.mihomoWorkDir} -f ${this.paths.runtimeConfigFile}`
+        ? lock.pid : undefined;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code === 'EPERM' || code === 'EACCES') && settings
+        && lock.controllerUrl === `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`
+        && (knownVersion ?? await this.version(settings))) return lock.pid;
+      return undefined;
+    }
+  }
+
+  private async version(settings: Settings, timeoutMs = 500): Promise<string> {
+    try {
+      return (await this.api(settings).getVersion(timeoutMs)).version || '';
+    } catch {
+      return '';
+    }
+  }
+
+  async getStatus(settings: Settings): Promise<CoreStatus> {
+    const [version, agent, daemon] = await Promise.all([
+      this.version(settings), this.agentStatus(), this.daemonDelegate?.getPid()
+    ]);
+    const embedded = await this.embeddedPid(settings, version);
+    const lock = this.store.readLock();
+    const controllerUrl = `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`;
+    const hostingMode = daemon ? 'launch_daemon' : agent.loaded ? 'launch_agent'
+      : embedded ? 'embedded' : this.desiredMode(settings);
+    const pid = daemon ?? (agent.loaded ? agent.pid : embedded);
+    return {
+      running: !!version, hostingMode, version, pid, controllerUrl, mixedPort: settings.mixedPort,
+      uptimeSec: version && pid && lock?.pid === pid && lock.controllerUrl === controllerUrl
+        ? Math.max(0, Math.floor((Date.now() - lock.startedAt) / 1000)) : undefined,
+      launchAgentInstalled: existsSync(this.paths.launchAgentPlist),
+      launchAgentLoaded: agent.loaded,
+      geoReady: GEO_ASSETS.every((name) => existsSync(join(this.paths.mihomoWorkDir, name)))
+    };
+  }
+
+  ensureRunning(settings: Settings): Promise<CoreStatus> {
+    return this.serialize(() => this.start(settings));
+  }
+
+  private async start(settings: Settings, mode = this.desiredMode(settings)): Promise<CoreStatus> {
+    ensureAppDirs(this.paths);
+    ensureGeoAssets(this.paths);
+    const configPath = this.paths.runtimeConfigFile;
+    const binaryPath = resolveActiveMihomoBinary(this.paths);
+    if (!existsSync(configPath)) {
+      writeFileAtomic(configPath, stringify({
+        'mixed-port': settings.mixedPort,
+        'external-controller': controllerAddress(settings.controllerHost, settings.controllerPort),
+        secret: settings.controllerSecret,
+        mode: settings.mode,
+        'log-level': settings.logLevel,
+        proxies: [], 'proxy-groups': [], rules: ['MATCH,DIRECT']
+      }));
+    }
+    const existing = await this.getStatus(settings);
+    const lock = this.store.readLock();
+    if (existing.running && existing.pid && existing.hostingMode === mode
+      && (!lock || lock.controllerUrl === existing.controllerUrl)) {
+      this.store.writeLock({
+        pid: existing.pid, hostingMode: mode, controllerUrl: existing.controllerUrl,
+        mixedPort: settings.mixedPort, startedAt: lock?.pid === existing.pid ? lock.startedAt : Date.now(),
+        binaryPath: lock?.pid === existing.pid ? lock.binaryPath : binaryPath
+      });
+      this.settings = settings;
+      return existing;
+    }
+    await this.stopManaged(true, this.settings ?? settings);
+    this.settings = settings;
+    if (await this.version(settings)) {
+      return { ...await this.getStatus(settings), lastError: 'Mihomo controller is already in use' };
+    }
+    try {
+      let pid: number | undefined;
+      if (mode === 'launch_agent') {
+        writeFileAtomic(this.paths.launchAgentPlist, this.generateLaunchAgentPlist(binaryPath, this.paths.mihomoWorkDir, configPath));
+        await this.launchctl(['bootstrap', this.domain, this.paths.launchAgentPlist]);
+      } else if (mode === 'launch_daemon') {
+        pid = await this.daemonDelegate!.start(settings, binaryPath, this.paths.mihomoWorkDir, configPath);
+      } else {
+        pid = await this.startEmbedded(binaryPath, configPath);
+      }
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (mode === 'embedded' && !this.child) throw new Error('Mihomo exited during startup');
+        const version = await this.version(settings, Math.min(150, Math.max(1, deadline - Date.now())));
+        if (version) {
+          pid ??= (await this.agentStatus()).pid;
+          if (pid && (mode !== 'embedded' || this.child)) {
+            this.store.writeLock({
+              pid, hostingMode: mode, controllerUrl: existing.controllerUrl,
+              mixedPort: settings.mixedPort, startedAt: Date.now(), binaryPath
+            });
+            return this.getStatus(settings);
+          }
+        }
+        await delay(Math.max(0, Math.min(150, deadline - Date.now())));
+      }
+      throw new Error('Mihomo controller did not become ready within 8000 ms');
+    } catch (error) {
+      await this.stopManaged(true);
+      return { ...await this.getStatus(settings), lastError: (error as Error).message };
+    }
+  }
+
+  private async startEmbedded(binaryPath: string, configPath: string): Promise<number> {
+    const out = openSync(this.paths.mihomoStdoutLog, 'a');
+    let err: number | undefined;
+    try {
+      err = openSync(this.paths.mihomoStderrLog, 'a');
+      const child = spawn(binaryPath, ['-d', this.paths.mihomoWorkDir, '-f', configPath], {
+        detached: false, stdio: ['ignore', out, err]
+      });
+      this.child = child;
+      child.once('close', () => {
+        if (this.child === child) this.child = undefined;
+      });
+      return await new Promise<number>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', () => resolve(child.pid!));
+      });
+    } finally {
+      closeSync(out);
+      if (err !== undefined) closeSync(err);
+    }
+  }
+
+  private async stopEmbedded(settings = this.settings): Promise<void> {
+    const pid = await this.embeddedPid(settings);
+    if (!pid) return;
+    signal(pid, 'SIGTERM');
+    for (const sig of ['SIGKILL', null] as const) {
+      const deadline = Date.now() + 2000;
+      while (signal(pid, 0) && Date.now() < deadline) await delay(25);
+      if (!signal(pid, 0)) return;
+      if (sig) signal(pid, sig);
+    }
+    throw new Error(`Mihomo process ${pid} did not exit`);
+  }
+
+  private async stopManaged(unloadLaunchAgent: boolean, settings = this.settings): Promise<void> {
+    await this.stopEmbedded(settings);
+    if (unloadLaunchAgent) {
+      const agent = await this.agentStatus();
+      if (agent.loaded) {
+        await this.launchctl(['bootout', this.service]);
+        if (agent.pid) {
+          const deadline = Date.now() + 2000;
+          while (signal(agent.pid, 0) && Date.now() < deadline) await delay(25);
+          if (signal(agent.pid, 0)) throw new Error(`LaunchAgent process ${agent.pid} did not exit`);
+        }
+      }
+    }
+    if (await this.daemonDelegate?.getPid()) await this.daemonDelegate?.stop();
+    this.store.clearLock();
+  }
+
+  stop(options?: { unloadLaunchAgent?: boolean }): Promise<CoreStatus> {
+    return this.serialize(async () => {
+      await this.stopManaged(options?.unloadLaunchAgent ?? false);
+      return this.getStatus(this.settings ?? this.store.loadSettings());
+    });
+  }
+
+  restart(settings: Settings): Promise<CoreStatus> {
+    return this.serialize(async () => {
+      await this.stopManaged(true);
+      return this.start(settings);
+    });
+  }
+
+  setSilentDaemon(enabled: boolean, settings: Settings): Promise<CoreStatus> {
+    return this.serialize(async () => {
+      if (!enabled) {
+        await this.stopManaged(true);
+        rmSync(this.paths.launchAgentPlist, { force: true });
+      }
+      return this.start({ ...settings, silentDaemon: enabled }, enabled ? 'launch_agent' : 'embedded');
+    });
+  }
+
+  reloadOrRestart(settings: Settings, controllerChanged: boolean): Promise<CoreStatus> {
+    return this.serialize(async () => {
+      const status = await this.getStatus(settings);
+      if (!controllerChanged && status.running && status.hostingMode === this.desiredMode(settings)) {
+        await this.api(settings).reloadConfig(this.paths.runtimeConfigFile, true);
+        this.settings = settings;
+        return this.getStatus(settings);
+      }
+      await this.stopManaged(true);
+      return this.start(settings);
+    });
+  }
+
+  async dispose(stopOnExit: boolean): Promise<void> {
+    await this.serialize(async () => {
+      if (this.child || (stopOnExit && this.store.readLock()?.hostingMode === 'embedded')) {
+        await this.stopEmbedded();
+        if (this.store.readLock()?.hostingMode === 'embedded') this.store.clearLock();
+      }
+    });
+  }
+}
