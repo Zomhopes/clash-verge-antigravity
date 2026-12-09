@@ -147,10 +147,17 @@ export function createClashVergeServer(options?: {
       if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
       const controllerChanged = previous.controllerHost !== next.controllerHost
         || previous.controllerPort !== next.controllerPort || previous.controllerSecret !== next.controllerSecret;
-      const status = previous.silentDaemon !== next.silentDaemon
-        ? await core.setSilentDaemon(next.silentDaemon, next)
-        : await core.reloadOrRestart(next, controllerChanged);
-      if (!status.running) throw new Error(status.lastError || 'Mihomo did not start');
+      try {
+        const status = previous.silentDaemon !== next.silentDaemon
+          ? await core.setSilentDaemon(next.silentDaemon, next)
+          : await core.reloadOrRestart(next, controllerChanged);
+        if (!status.running) throw new Error(status.lastError || 'Mihomo did not start');
+      } catch (error) {
+        await applyRuntimeConfig(
+          paths, core, previous, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
+        ).catch(() => {});
+        throw error;
+      }
     }
     store.saveSettings(next);
     if (next.silentDaemon) core.syncLaunchAgentRunner(next);
@@ -452,11 +459,16 @@ export function createClashVergeServer(options?: {
   });
   register(T.APP_SERVICE_UNINSTALL, 'Uninstall privileged LaunchDaemon service', empty, async () => {
     const previous = store.loadSettings();
-    if (previous.tun.enable) {
-      const next = { ...previous, tun: { ...previous.tun, enable: false } };
-      await applySettings(next, previous);
-    } else if (await daemon.getPid()) {
+    if (await daemon.getPid()) {
       await daemon.stop();
+    }
+    if (previous.tun.enable) {
+      const next = store.updateSettings({ tun: { enable: false } });
+      const { items, activeProfileId } = profiles.list();
+      const profile = items.find((item) => item.id === activeProfileId) ?? null;
+      await applyRuntimeConfig(
+        paths, core, next, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
+      ).catch(() => {});
     }
     return daemon.uninstall();
   });

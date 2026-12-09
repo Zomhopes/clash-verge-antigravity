@@ -290,6 +290,15 @@ export class PrivilegedDaemon {
       }
       try {
         process.kill(pid, 'SIGKILL');
+        const killDeadline = Date.now() + 1000;
+        while (Date.now() < killDeadline) {
+          try {
+            process.kill(pid, 0);
+            await delay(50);
+          } catch {
+            break;
+          }
+        }
       } catch {
         // Already exited.
       }

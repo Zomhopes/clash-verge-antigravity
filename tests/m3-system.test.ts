@@ -18,7 +18,7 @@ import { createDefaultSettings } from '../packages/shared/src/index.js';
 import { PrivilegedDaemon } from '../packages/daemon/src/index.js';
 import { generateInstallScript, generateUninstallScript } from '../packages/daemon/src/installer.js';
 import { BackupManager } from '../packages/server/src/backup.js';
-import type { CoreManager } from '../packages/server/src/core-manager.js';
+import { CoreManager, generateLaunchAgentRunner } from '../packages/server/src/core-manager.js';
 import { DaemonClient } from '../packages/server/src/daemon-client.js';
 import { ensureAppDirs, resolveAppPaths } from '../packages/server/src/paths.js';
 import { PluginStore } from '../packages/server/src/store.js';
@@ -443,5 +443,71 @@ describe('M3 BackupManager local and WebDAV backup/restore', () => {
     await backup.deleteWebDav(davConfig, uploaded.name);
     const afterDelete = await backup.listWebDav(davConfig);
     expect(afterDelete.entries).toHaveLength(0);
+  });
+});
+
+describe('M3 TUN toggle under running LaunchDaemon', () => {
+  it('stays in launch_daemon mode when disabling TUN so macOS never hits root->user TIME_WAIT EADDRINUSE', async () => {
+    const root = makeTempDir('cv-m3-tun-toggle-');
+    const paths = resolveAppPaths({ pluginRoot: process.cwd(), dataDir: join(root, 'data'), homeDir: root });
+    ensureAppDirs(paths);
+
+    let reloadedPaths: string[] = [];
+    const controllerServer: HttpServer = createHttpServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/version') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ version: 'v1.19.34' }));
+        return;
+      }
+      if (req.method === 'PUT' && req.url?.startsWith('/configs')) {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          reloadedPaths.push(JSON.parse(Buffer.concat(chunks).toString('utf8')).path as string);
+          res.writeHead(204);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => controllerServer.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(() => new Promise<void>((resolve) => controllerServer.close(() => resolve())));
+    const addr = controllerServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+
+    const startMock = vi.fn().mockResolvedValue(42424);
+    const stopMock = vi.fn().mockResolvedValue(undefined);
+    const launchctlMock = vi.fn().mockRejectedValue(new Error('should not invoke launchctl for launch_agent'));
+
+    const core = new CoreManager(paths, {
+      launchctl: launchctlMock,
+      daemonDelegate: {
+        isRunning: async () => true,
+        getPid: async () => 42424,
+        start: startMock,
+        stop: stopMock
+      }
+    });
+
+    const settings = {
+      ...createDefaultSettings('tun-secret'),
+      controllerPort: addr.port,
+      silentDaemon: true,
+      tun: { ...createDefaultSettings('tun-secret').tun, enable: false }
+    };
+
+    const status = await core.reloadOrRestart(settings, false);
+    expect(status.running).toBe(true);
+    expect(status.hostingMode).toBe('launch_daemon');
+    expect(reloadedPaths).toEqual([paths.runtimeConfigFile]);
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(startMock).not.toHaveBeenCalled();
+
+    const runner = generateLaunchAgentRunner('/bin/mihomo', paths.mihomoWorkDir, paths.runtimeConfigFile, settings);
+    expect(runner).toContain('http://localhost/status');
+    expect(runner).toContain('http://localhost/start');
+    expect(runner).toContain('exit 0');
   });
 });

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
@@ -145,6 +145,26 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
         error: installed ? (error as Error).message : undefined
       };
     }
+  }
+
+  private isWorkDirAllowed(workDir: string): boolean {
+    const configPath = join(this.supportDir, 'daemon.json');
+    if (!existsSync(configPath)) return true;
+    try {
+      const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as { allowedWorkDir?: string };
+      if (!parsed.allowedWorkDir) return true;
+      const realAllowed = existsSync(parsed.allowedWorkDir) ? realpathSync(parsed.allowedWorkDir) : resolve(parsed.allowedWorkDir);
+      const realTarget = existsSync(workDir) ? realpathSync(workDir) : resolve(workDir);
+      const rel = relative(realAllowed, realTarget);
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    } catch {
+      return false;
+    }
+  }
+
+  async isRunning(): Promise<boolean> {
+    if (!this.isWorkDirAllowed(this.paths.mihomoWorkDir)) return false;
+    return (await this.getStatus()).running;
   }
 
   async getPid(): Promise<number | undefined> {

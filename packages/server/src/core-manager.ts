@@ -42,6 +42,7 @@ export interface DaemonDelegate {
   start(settings: Settings, binaryPath: string, workDir: string, configPath: string): Promise<number>;
   stop(): Promise<void>;
   getPid(): Promise<number | undefined>;
+  isRunning?(): Promise<boolean>;
 }
 
 const exec = promisify(execFile);
@@ -73,6 +74,9 @@ function shellQuote(value: string): string {
 }
 
 export function generateLaunchAgentRunner(binaryPath: string, workDir: string, configPath: string, settings: Settings): string {
+  const tokenFile = shellQuote(join(DAEMON_SUPPORT_DIR, 'token'));
+  const socketFile = shellQuote(DAEMON_SOCKET_PATH);
+  const startPayload = shellQuote(JSON.stringify({ workDir, configPath }));
   const lines = ['#!/bin/sh'];
   if (settings.sysProxy.enable) {
     const host = settings.sysProxy.host || '127.0.0.1';
@@ -82,8 +86,6 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
       ? settings.sysProxy.bypass.map(shellQuote).join(' ')
       : "'Empty'";
     const bypassJson = JSON.stringify(settings.sysProxy.bypass);
-    const tokenFile = shellQuote(join(DAEMON_SUPPORT_DIR, 'token'));
-    const socketFile = shellQuote(DAEMON_SOCKET_PATH);
     lines.push(
       'DEV=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk \'/interface:/{print $2; exit}\')',
       'SVC=""',
@@ -107,7 +109,19 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
       'fi'
     );
   }
-  lines.push(`exec ${shellQuote(binaryPath)} -d ${shellQuote(workDir)} -f ${shellQuote(configPath)}`);
+  lines.push(
+    `if [ -S ${socketFile} ] && [ -r ${tokenFile} ]; then`,
+    `  TOKEN=$(/bin/cat ${tokenFile} | /usr/bin/tr -d '\\r\\n')`,
+    `  STATUS=$(/usr/bin/curl -fsS --max-time 3 --unix-socket ${socketFile} -H "x-clash-daemon-token: $TOKEN" http://localhost/status 2>/dev/null || true)`,
+    '  case "$STATUS" in',
+    '    *\'"mihomoRunning":true\'*) exit 0 ;;',
+    '  esac',
+    `  if /usr/bin/curl -fsS --max-time 5 --unix-socket ${socketFile} -H "x-clash-daemon-token: $TOKEN" -H "content-type: application/json" -X POST http://localhost/start -d ${startPayload} >/dev/null 2>&1; then`,
+    '    exit 0',
+    '  fi',
+    'fi',
+    `exec ${shellQuote(binaryPath)} -d ${shellQuote(workDir)} -f ${shellQuote(configPath)}`
+  );
   return lines.join('\n') + '\n';
 }
 
@@ -172,8 +186,11 @@ export class CoreManager {
     return result;
   }
 
-  private desiredMode(settings: Settings): CoreHostingMode {
-    if (settings.tun.enable && this.daemonDelegate) return 'launch_daemon';
+  private async resolveDesiredMode(settings: Settings): Promise<CoreHostingMode> {
+    if (this.daemonDelegate) {
+      if (settings.tun.enable) return 'launch_daemon';
+      if (this.daemonDelegate.isRunning && await this.daemonDelegate.isRunning()) return 'launch_daemon';
+    }
     return settings.silentDaemon ? 'launch_agent' : 'embedded';
   }
 
@@ -230,7 +247,7 @@ export class CoreManager {
     const lock = this.store.readLock();
     const controllerUrl = `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`;
     const hostingMode = daemon ? 'launch_daemon' : agent.loaded ? 'launch_agent'
-      : embedded ? 'embedded' : this.desiredMode(settings);
+      : embedded ? 'embedded' : await this.resolveDesiredMode(settings);
     const pid = daemon ?? (agent.loaded ? agent.pid : embedded);
     const portWarning = version && !proxyListening
       ? `Proxy port ${settings.mixedPort} is not listening (port conflict — close conflicting proxy app or change Mixed Port in Settings)`
@@ -250,7 +267,8 @@ export class CoreManager {
     return this.serialize(() => this.start(settings));
   }
 
-  private async start(settings: Settings, mode = this.desiredMode(settings)): Promise<CoreStatus> {
+  private async start(settings: Settings, explicitMode?: CoreHostingMode): Promise<CoreStatus> {
+    const mode = explicitMode ?? await this.resolveDesiredMode(settings);
     ensureAppDirs(this.paths);
     ensureGeoAssets(this.paths);
     const configPath = this.paths.runtimeConfigFile;
@@ -309,6 +327,12 @@ export class CoreManager {
         }
         if (lastBootstrapErr) throw lastBootstrapErr;
       } else if (mode === 'launch_daemon') {
+        if (settings.silentDaemon) {
+          const runnerPath = this.syncLaunchAgentRunner(settings);
+          writeFileAtomic(this.paths.launchAgentPlist, this.generateLaunchAgentPlist(
+            binaryPath, this.paths.mihomoWorkDir, configPath, ['/bin/sh', runnerPath]
+          ));
+        }
         pid = await this.daemonDelegate!.start(settings, binaryPath, this.paths.mihomoWorkDir, configPath);
       } else {
         pid = await this.startEmbedded(binaryPath, configPath);
@@ -393,7 +417,20 @@ export class CoreManager {
         }
       }
     }
-    if (await this.daemonDelegate?.getPid()) await this.daemonDelegate?.stop();
+    if (await this.daemonDelegate?.getPid()) {
+      await this.daemonDelegate?.stop();
+      if (settings) {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const [ctlUp, proxyUp] = await Promise.all([
+            this.version(settings, 200),
+            isTcpPortListening('127.0.0.1', settings.mixedPort, 200)
+          ]);
+          if (!ctlUp && !proxyUp) break;
+          await delay(50);
+        }
+      }
+    }
     this.store.clearLock();
   }
 
@@ -414,24 +451,31 @@ export class CoreManager {
   setSilentDaemon(enabled: boolean, settings: Settings): Promise<CoreStatus> {
     return this.serialize(async () => {
       const next = { ...settings, silentDaemon: enabled };
+      const targetMode = await this.resolveDesiredMode(next);
       if (!enabled) {
-        if (!next.tun.enable) await this.stopManaged(true);
+        if (targetMode !== 'launch_daemon') await this.stopManaged(true, next);
         rmSync(this.paths.launchAgentPlist, { force: true });
       }
-      return this.start(next, this.desiredMode(next));
+      if (targetMode === 'launch_daemon' && enabled) {
+        const runnerPath = this.syncLaunchAgentRunner(next);
+        writeFileAtomic(this.paths.launchAgentPlist, this.generateLaunchAgentPlist(
+          resolveActiveMihomoBinary(this.paths), this.paths.mihomoWorkDir, this.paths.runtimeConfigFile, ['/bin/sh', runnerPath]
+        ));
+      }
+      return this.start(next, targetMode);
     });
   }
 
   reloadOrRestart(settings: Settings, controllerChanged: boolean): Promise<CoreStatus> {
     return this.serialize(async () => {
-      const status = await this.getStatus(settings);
-      if (!controllerChanged && status.running && status.hostingMode === this.desiredMode(settings)) {
+      const [status, targetMode] = await Promise.all([this.getStatus(settings), this.resolveDesiredMode(settings)]);
+      if (!controllerChanged && status.running && status.hostingMode === targetMode) {
         await this.api(settings).reloadConfig(this.paths.runtimeConfigFile, true);
         this.settings = settings;
         return this.getStatus(settings);
       }
-      await this.stopManaged(true);
-      return this.start(settings);
+      await this.stopManaged(true, this.settings ?? settings);
+      return this.start(settings, targetMode);
     });
   }
 
