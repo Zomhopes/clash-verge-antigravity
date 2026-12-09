@@ -61,7 +61,7 @@ describe('profiles and runtime config', () => {
     }));
     expect(result.config).toMatchObject({
       'mixed-port': settings.mixedPort, port: 18880, 'socks-port': 18881,
-      'external-controller': '[::1]:9097', mode: 'rule', secret: 'test', marker: 'fallback',
+      'external-controller': '[::1]:19097', mode: 'rule', secret: 'test', marker: 'fallback',
       dns: { 'enhanced-mode': 'fake-ip', 'fallback-filter': { geoip: true, 'geoip-code': 'CN' } },
       tun: { enable: false, 'auto-route': true, 'dns-hijack': ['any:53'] }
     });

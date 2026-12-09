@@ -76,7 +76,7 @@ export function createClashVergeServer(options?: {
   });
   const server = new Server({ name: 'clash-verge', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } });
   const tools = new Map<string, { definition: Tool; call: (args: unknown) => object | Promise<object> }>();
-  let pending = Promise.resolve();
+  let autoStartPromise: Promise<void> = Promise.resolve();
   let disposed = false;
 
   function register<S extends z.ZodObject>(
@@ -131,6 +131,7 @@ export function createClashVergeServer(options?: {
       if (!status.running) throw new Error(status.lastError || 'Mihomo did not start');
     }
     store.saveSettings(next);
+    if (next.silentDaemon) core.syncLaunchAgentRunner(next);
     if (JSON.stringify(previous.sysProxy) !== JSON.stringify(next.sysProxy)
       || (next.sysProxy.enable && previous.mixedPort !== next.mixedPort)) {
       if (previous.sysProxy.enable || next.sysProxy.enable) await sysProxy.apply(next.sysProxy, next.mixedPort);
@@ -156,13 +157,24 @@ export function createClashVergeServer(options?: {
     action: z.enum(['start', 'stop', 'restart', 'set_silent_daemon']), silentDaemon: flag.optional()
   }), async ({ action, silentDaemon }) => {
     const settings = store.loadSettings();
+    const syncConfig = async (targetSettings: Settings) => {
+      const { items, activeProfileId } = profiles.list();
+      const profile = items.find((item) => item.id === activeProfileId) ?? null;
+      await applyRuntimeConfig(paths, core, targetSettings, profile ? profiles.readFile(profile.id) : null, profile);
+    };
     switch (action) {
-      case 'start': return core.ensureRunning(settings);
+      case 'start':
+        await syncConfig(settings);
+        return core.ensureRunning(settings);
       case 'stop': return core.stop({ unloadLaunchAgent: true });
-      case 'restart': return core.restart(settings);
+      case 'restart':
+        await syncConfig(settings);
+        return core.restart(settings);
       case 'set_silent_daemon': {
         if (silentDaemon === undefined) throw new Error('silentDaemon is required for set_silent_daemon');
-        const status = await core.setSilentDaemon(silentDaemon, settings);
+        const nextSettings = { ...settings, silentDaemon };
+        await syncConfig(nextSettings);
+        const status = await core.setSilentDaemon(silentDaemon, nextSettings);
         if (status.running) store.updateSettings({ silentDaemon });
         return status;
       }
@@ -174,6 +186,7 @@ export function createClashVergeServer(options?: {
     const result = await sysProxy.apply(next, settings.mixedPort);
     if (result.error) throw new Error(result.error);
     store.updateSettings({ sysProxy: next });
+    if (settings.silentDaemon) core.syncLaunchAgentRunner({ ...settings, sysProxy: next });
     sysProxy.configureGuard(next, settings.mixedPort);
     return { ...result, guardRunning: next.enable && next.guard };
   });
@@ -235,22 +248,18 @@ export function createClashVergeServer(options?: {
   });
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...tools.values()].map(({ definition }) => definition) }));
-  server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
-    const task = pending.then(async () => {
-      try {
-        const tool = tools.get(params.name);
-        if (!tool) throw new Error(`Unknown tool: ${params.name}`);
-        const structuredContent: Record<string, unknown> = { ...await tool.call(params.arguments ?? {}) };
-        const message = params.name === T.OPEN_UI ? 'Clash Verge UI is ready.'
-          : params.name === T.GET_STATUS ? `Mihomo is ${structuredContent.running ? 'running' : 'stopped'}.` : 'Done.';
-        return { content: [{ type: 'text' as const, text: message }], structuredContent };
-      } catch (error) {
-        const message = (error as Error).message;
-        return { isError: true, content: [{ type: 'text' as const, text: message }], structuredContent: { error: message } };
-      }
-    });
-    pending = task.then(() => {});
-    return task;
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    try {
+      const tool = tools.get(params.name);
+      if (!tool) throw new Error(`Unknown tool: ${params.name}`);
+      const structuredContent: Record<string, unknown> = { ...await tool.call(params.arguments ?? {}) };
+      const message = params.name === T.OPEN_UI ? 'Clash Verge UI is ready.'
+        : params.name === T.GET_STATUS ? `Mihomo is ${structuredContent.running ? 'running' : 'stopped'}.` : 'Done.';
+      return { content: [{ type: 'text' as const, text: message }], structuredContent };
+    } catch (error) {
+      const message = (error as Error).message;
+      return { isError: true, content: [{ type: 'text' as const, text: message }], structuredContent: { error: message } };
+    }
   });
   server.setRequestHandler(ListResourcesRequestSchema, () => ({
     resources: [{ uri: UI_RESOURCE_URI, name: 'Clash Verge UI', mimeType: UI_RESOURCE_MIME, _meta: uiMeta }]
@@ -270,7 +279,7 @@ export function createClashVergeServer(options?: {
   }
 
   if (options?.autoStartCore !== false) {
-    pending = Promise.resolve().then(async () => {
+    autoStartPromise = Promise.resolve().then(async () => {
       const settings = store.loadSettings();
       const status = await core.ensureRunning(settings);
       if (status.lastError) reportError(status.lastError);
@@ -284,7 +293,7 @@ export function createClashVergeServer(options?: {
   const dispose = () => disposal ??= (async () => {
     disposed = true;
     sysProxy.stopGuard();
-    await pending;
+    await autoStartPromise;
     sysProxy.stopGuard();
     await core.dispose(store.loadSettings().stopCoreOnExit);
   })();

@@ -135,15 +135,20 @@ describe('Mihomo API', () => {
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe('{"name":"Missing"}');
   });
 
-  it('keeps group order stable with GLOBAL last', () => {
+  it('orders groups by GLOBAL.all with GLOBAL last and filters Compatible providers', () => {
     const nodes = {
-      GLOBAL: { name: 'GLOBAL', type: 'Selector', all: ['DIRECT'] },
+      GLOBAL: { name: 'GLOBAL', type: 'Selector', all: ['Work', 'Fast', 'DIRECT'] },
       DIRECT: { name: 'DIRECT', type: 'Direct' },
       Fast: { name: 'Fast', type: 'URLTest', all: ['DIRECT'], now: 'DIRECT' },
       Work: { name: 'Work', type: 'LoadBalance', all: ['DIRECT'] }
     };
-    const result = formatProxiesPayload(nodes, {}, 'rule');
-    expect(result.groups.map(({ name }) => name)).toEqual(['Fast', 'Work', 'GLOBAL']);
+    const providers = {
+      default: { name: 'default', type: 'Proxy', vehicleType: 'Compatible', proxies: [] },
+      airport: { name: 'airport', type: 'Proxy', vehicleType: 'HTTP', proxies: [] }
+    };
+    const result = formatProxiesPayload(nodes, providers, 'rule');
+    expect(result.groups.map(({ name }) => name)).toEqual(['Work', 'Fast', 'GLOBAL']);
+    expect(Object.keys(result.providers)).toEqual(['airport']);
     expect(result.nodes).toBe(nodes);
   });
 });
@@ -224,6 +229,17 @@ describe('system proxy', () => {
     } finally {
       manager.stopGuard();
     }
+  });
+
+  it('reports externalProxy instead of enabled when another app owns system proxy on a different port', async () => {
+    const { manager } = network();
+    const config = { ...createDefaultSettings('').sysProxy, enable: true };
+    await manager.apply(config, 7900);
+    expect(await manager.getStatus(config, 7897)).toMatchObject({
+      enabled: false,
+      port: 7897,
+      externalProxy: '127.0.0.1:7900'
+    });
   });
 });
 

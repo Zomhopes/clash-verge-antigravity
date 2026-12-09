@@ -90,8 +90,19 @@ export class SysProxyManager {
         this.network('-getwebproxy', status.activeService),
         this.network('-getproxybypassdomains', status.activeService)
       ]);
-      return { ...status, ...parseProxy(web), bypass: bypass.split(/\r?\n/).map((line) => line.trim())
-        .filter((line) => line && !line.startsWith("There aren't any")) };
+      const parsed = parseProxy(web);
+      const matchesTarget = parsed.enabled && parsed.host === config.host && parsed.port === port;
+      const externalProxy = parsed.enabled && !matchesTarget && parsed.host && parsed.port
+        ? `${parsed.host}:${parsed.port}` : undefined;
+      return {
+        ...status,
+        enabled: matchesTarget,
+        host: matchesTarget ? parsed.host : config.host,
+        port: matchesTarget ? parsed.port : port,
+        ...(externalProxy ? { externalProxy } : {}),
+        bypass: bypass.split(/\r?\n/).map((line) => line.trim())
+          .filter((line) => line && !line.startsWith("There aren't any"))
+      };
     } catch (error) {
       return { ...status, error: String(error) };
     }

@@ -118,7 +118,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
     {!groups.length && <EmptyState title={t(payload.groups.length ? 'proxies.noResults' : 'proxies.empty')} />}
     {groups.map(({ group, nodes }) => {
       const open = !collapsed.has(group.name);
-      const selector = group.type.toLowerCase() === 'selector';
+      const selectable = new Set(['selector', 'urltest', 'fallback']).has(group.type.toLowerCase().replace(/[-_]/g, ''));
       return <Card key={group.name} style={{ minWidth: 0 }}>
         <div className="cv-row-between">
           <div className="cv-row" style={{ minWidth: 0, flex: '1 1 180px' }}>
@@ -158,13 +158,13 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
             const delay = delayFor(group.name, name);
             const active = group.now === name;
             const tone = delay === undefined ? 'neutral' : delay <= 0 || delay > 600 ? 'danger' : delay < 200 ? 'success' : 'warning';
-            const select = () => { if (selector && !busy && !active) void run(() => api.selectProxy(group.name, name)); };
+            const select = () => { if (selectable && !busy && !active) void run(() => api.selectProxy(group.name, name)); };
             return <Card compact key={key} style={{
-              minWidth: 0, cursor: selector && !active && !busy ? 'pointer' : undefined,
+              minWidth: 0, cursor: selectable && !active && !busy ? 'pointer' : undefined,
               borderColor: active ? 'var(--cv-border-info)' : undefined, background: active ? 'var(--cv-bg-info)' : 'var(--cv-bg)'
             }}>
               <div className="cv-stack" style={{ gap: 'var(--cv-space-2)' }} onClick={select}>
-                {selector ? <div tabIndex={-1} ref={(element) => {
+                {selectable ? <div tabIndex={-1} ref={(element) => {
                   if (element) nodeElements.current.set(key, element);
                   else nodeElements.current.delete(key);
                 }} style={{ minWidth: 0 }}>

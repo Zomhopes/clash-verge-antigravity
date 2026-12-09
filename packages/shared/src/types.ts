@@ -294,6 +294,7 @@ export interface SysProxyStatus {
   port: number;
   bypass: string[];
   guardRunning: boolean;
+  externalProxy?: string;
   error?: string;
 }
 
@@ -387,9 +388,9 @@ export function createDefaultSettings(secret: string): Settings {
   return {
     language: 'auto',
     mode: 'rule',
-    mixedPort: 7897,
+    mixedPort: 17897,
     controllerHost: '127.0.0.1',
-    controllerPort: 9097,
+    controllerPort: 19097,
     controllerSecret: secret,
     allowLan: false,
     ipv6: false,

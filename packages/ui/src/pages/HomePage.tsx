@@ -1,7 +1,7 @@
 import type { SubscriptionUserInfo } from '@clash-verge/shared';
 import { Copy, Play, RotateCw, Square } from 'lucide-react';
 import type { PageProps } from '../App.js';
-import { Badge, Button, Card, SectionHeader, Switch } from '../components/primitives.js';
+import { Badge, Button, Card, NoticeBanner, SectionHeader, Switch } from '../components/primitives.js';
 import { useI18n } from '../i18n/index.js';
 
 export function TrafficUsage({ info }: { info: SubscriptionUserInfo }) {
@@ -71,6 +71,7 @@ export function HomePage({ api, bootstrap, busy, run, notify, openProfiles }: Pa
               <Badge tone={core.geoReady ? 'success' : 'warning'}>{t(core.geoReady ? 'home.geoReady' : 'home.geoMissing')}</Badge>
             </div>
           </div>
+          {core.lastError && <NoticeBanner tone="danger">{core.lastError}</NoticeBanner>}
           <div className="cv-row">
             <Button variant="primary" disabled={busy || core.running} onClick={() => void control({ action: 'start' })}><Play size={14} aria-hidden />{t('home.start')}</Button>
             <Button disabled={busy || !core.running} onClick={() => void control({ action: 'restart' })}><RotateCw size={14} aria-hidden />{t('home.restart')}</Button>
@@ -86,6 +87,9 @@ export function HomePage({ api, bootstrap, busy, run, notify, openProfiles }: Pa
               <Switch ariaLabel={t('home.sysProxy')} checked={sysProxy.enabled} disabled={busy}
                 onChange={(enable) => void run(() => api.controlSysProxy({ enable }))} /></div>
             <div className="cv-muted">{t('home.service')}{' · '}{sysProxy.activeService || t('app.unavailable')}</div>
+            {sysProxy.externalProxy && <div style={{ marginTop: 4 }}>
+              <Badge tone="warning">{t('home.externalProxy', { proxy: sysProxy.externalProxy, port: core.mixedPort })}</Badge>
+            </div>}
           </div>
           <div>
             <div className="cv-row-between"><span>{t('home.silentDaemon')}</span>

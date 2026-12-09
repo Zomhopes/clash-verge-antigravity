@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { basename, join } from 'node:path';
+import { connect as tlsConnect } from 'node:tls';
 import type { CoreStatus, ProfileItem, SubscriptionUserInfo } from '@clash-verge/shared';
 import { applyRuntimeConfig, buildRuntimeConfigObject, parseConfigMapping } from './config-builder.js';
 import type { CoreManager } from './core-manager.js';
@@ -75,24 +78,97 @@ export class ProfileManager {
     return join(this.paths.profilesDir, basename(item.file));
   }
 
-  private async fetchProfile(url: string, userAgent: string) {
+  private fetchViaLocalProxy(
+    targetUrl: URL, proxyPort: number, userAgent: string, allowInsecure: boolean
+  ): Promise<{ status: number; headers: Headers; body: string }> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Subscription proxy request timed out')), 15000);
+      const finish = (err: Error | null, res?: { status: number; headers: Headers; body: string }) => {
+        clearTimeout(timeout);
+        if (err) reject(err);
+        else resolve(res!);
+      };
+      const collect = (res: import('node:http').IncomingMessage) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === 'string') headers.set(k, v);
+            else if (Array.isArray(v)) headers.set(k, v.join(', '));
+          }
+          finish(null, { status: res.statusCode ?? 0, headers, body: Buffer.concat(chunks).toString('utf8') });
+        });
+        res.on('error', (e) => finish(e));
+      };
+      if (targetUrl.protocol === 'http:') {
+        const req = httpRequest({
+          host: '127.0.0.1', port: proxyPort, method: 'GET', path: targetUrl.href,
+          headers: { Host: targetUrl.host, 'User-Agent': userAgent }
+        }, collect);
+        req.on('error', (e) => finish(e));
+        req.end();
+        return;
+      }
+      const targetPort = Number(targetUrl.port) || 443;
+      const connectReq = httpRequest({
+        host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `${targetUrl.hostname}:${targetPort}`
+      });
+      connectReq.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) {
+          socket.destroy();
+          finish(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
+          return;
+        }
+        const tlsSocket = tlsConnect({
+          socket, servername: targetUrl.hostname, rejectUnauthorized: !allowInsecure
+        });
+        const req = httpsRequest({
+          host: targetUrl.hostname, port: targetPort, method: 'GET',
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          headers: { Host: targetUrl.host, 'User-Agent': userAgent, Connection: 'close' },
+          createConnection: () => tlsSocket
+        }, collect);
+        req.on('error', (e) => finish(e));
+        req.end();
+      });
+      connectReq.on('error', (e) => finish(e));
+      connectReq.end();
+    });
+  }
+
+  private async fetchProfile(url: string, userAgent: string, useProxy = false, allowInsecure = false) {
     const endpoint = new URL(url);
     if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
       throw new Error('Subscription URL must use HTTP or HTTPS');
     }
-    const response = await this.fetchFn(endpoint.href, {
-      headers: { 'User-Agent': userAgent || 'clash-verge/v2' }, signal: AbortSignal.timeout(15000)
-    });
-    if (!response.ok) throw new Error(`Subscription request failed with HTTP ${response.status}`);
-    if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/html') {
+    const ua = userAgent || 'clash-verge/v2';
+    let status = 0;
+    let headers: Headers;
+    let content = '';
+    if (useProxy && this.fetchFn === fetch) {
+      const settings = this.store.loadSettings();
+      const proxied = await this.fetchViaLocalProxy(endpoint, settings.mixedPort, ua, allowInsecure);
+      status = proxied.status;
+      headers = proxied.headers;
+      content = proxied.body;
+    } else {
+      const response = await this.fetchFn(endpoint.href, {
+        headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
+      });
+      status = response.status;
+      headers = response.headers;
+      content = await response.text();
+    }
+    if (status < 200 || status >= 300) throw new Error(`Subscription request failed with HTTP ${status}`);
+    if (headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/html') {
       throw new Error('Subscription returned HTML instead of Clash YAML');
     }
-    const content = await response.text();
     validateProfile(content);
     return {
-      content, name: subscriptionFilename(response.headers.get('content-disposition')) || endpoint.hostname,
-      homeUrl: response.headers.get('profile-web-page-url') ?? undefined,
-      userInfo: parseSubscriptionUserInfo(response.headers.get('subscription-userinfo'))
+      content, name: subscriptionFilename(headers.get('content-disposition')) || endpoint.hostname,
+      homeUrl: headers.get('profile-web-page-url') ?? undefined,
+      userInfo: parseSubscriptionUserInfo(headers.get('subscription-userinfo'))
     };
   }
 
@@ -122,7 +198,9 @@ export class ProfileManager {
     return this.serialize(async () => {
       const id = randomUUID();
       const userAgent = input.userAgent || 'clash-verge/v2';
-      const remote = await this.fetchProfile(input.url, userAgent);
+      const remote = await this.fetchProfile(
+        input.url, userAgent, input.useProxyForUpdate ?? false, input.allowInsecure ?? false
+      );
       return this.add({
         id, type: 'remote', name: input.name || remote.name, url: input.url, file: `${id}.yaml`,
         updatedAt: Date.now(), updateIntervalHours: input.updateIntervalHours ?? 0, userAgent,
@@ -147,7 +225,7 @@ export class ProfileManager {
     return this.serialize(async () => {
       const item = this.profile(id);
       if (item.type !== 'remote' || !item.url) throw new Error('Only remote profiles can be updated');
-      const remote = await this.fetchProfile(item.url, item.userAgent);
+      const remote = await this.fetchProfile(item.url, item.userAgent, item.useProxyForUpdate, item.allowInsecure);
       if (this.list().activeProfileId === id) await this.apply(remote.content, item);
       writeFileAtomic(this.file(item), remote.content);
       const next = { ...this.profile(id), updatedAt: Date.now(), userInfo: remote.userInfo, homeUrl: remote.homeUrl };

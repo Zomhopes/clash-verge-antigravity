@@ -99,6 +99,7 @@ export function formatProxiesPayload(
   rawProxies: Record<string, ProxyNode>, rawProviders: Record<string, ProxyProvider>, mode: ProxyMode
 ): ProxiesPayload {
   const groupTypes = new Set(['selector', 'urltest', 'fallback', 'loadbalance', 'relay']);
+  const globalOrder = new Map((rawProxies.GLOBAL?.all ?? []).map((name, index) => [name, index]));
   const groups = Object.values(rawProxies)
     .filter((node): node is ProxyNode & ProxyGroup => Array.isArray(node.all)
       && groupTypes.has(node.type.toLowerCase().replace(/[-_]/g, '')))
@@ -106,6 +107,18 @@ export function formatProxiesPayload(
       name: node.name, type: node.type, now: node.now ?? '', all: node.all,
       icon: node.icon, hidden: node.hidden, testUrl: node.testUrl
     }));
-  groups.sort((a, b) => Number(a.name === 'GLOBAL') - Number(b.name === 'GLOBAL'));
-  return { mode, groups, nodes: rawProxies, providers: rawProviders };
+  groups.sort((a, b) => {
+    if (a.name === 'GLOBAL') return 1;
+    if (b.name === 'GLOBAL') return -1;
+    const orderA = globalOrder.get(a.name);
+    const orderB = globalOrder.get(b.name);
+    if (orderA !== undefined && orderB !== undefined) return orderA - orderB;
+    if (orderA !== undefined) return -1;
+    if (orderB !== undefined) return 1;
+    return 0;
+  });
+  const providers = Object.fromEntries(
+    Object.entries(rawProviders).filter(([, provider]) => provider.vehicleType?.toLowerCase() !== 'compatible')
+  );
+  return { mode, groups, nodes: rawProxies, providers };
 }
