@@ -1,5 +1,6 @@
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import type {
   ConnectionItem, IpInfoResult, LogEntry, LogLevel, Settings, SiteTestResult, TelemetryPayload, TestSiteItem,
@@ -67,13 +68,20 @@ function httpProbe(
   const redirectsLeft = options.redirectsLeft ?? 3;
   return new Promise((resolve, reject) => {
     let settled = false;
+    const cleanups: Array<() => void> = [];
     const timer = setTimeout(() => finish(new Error(`Request timed out after ${options.timeoutMs} ms`)), options.timeoutMs);
     const finish = (error: Error | null, result?: HttpProbeResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error) reject(error);
-      else resolve(result!);
+      if (error) {
+        for (const cleanup of cleanups) {
+          try { cleanup(); } catch {}
+        }
+        reject(error);
+      } else {
+        resolve(result!);
+      }
     };
 
     const handleResponse = (res: IncomingMessage) => {
@@ -124,6 +132,7 @@ function httpProbe(
     if (!options.proxyPort) {
       const reqFn = targetUrl.protocol === 'https:' ? httpsRequest : httpRequest;
       const req = reqFn(targetUrl, { method: 'GET', headers }, handleResponse);
+      cleanups.push(() => req.destroy());
       req.on('error', (err) => finish(err));
       req.end();
       return;
@@ -137,39 +146,54 @@ function httpProbe(
         path: targetUrl.href,
         headers: { ...headers, Host: targetUrl.host }
       }, handleResponse);
+      cleanups.push(() => req.destroy());
       req.on('error', (err) => finish(err));
       req.end();
       return;
     }
 
     const targetPort = Number(targetUrl.port) || 443;
+    const rawHost = targetUrl.hostname.replace(/^\[|\]$/g, '');
     const connectReq = httpRequest({
       host: '127.0.0.1',
       port: options.proxyPort,
       method: 'CONNECT',
       path: `${targetUrl.hostname}:${targetPort}`
     });
+    cleanups.push(() => connectReq.destroy());
     connectReq.on('connect', (res, socket) => {
+      cleanups.push(() => socket.destroy());
+      socket.on('error', (err) => finish(err));
       if (res.statusCode !== 200) {
         socket.destroy();
         finish(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
         return;
       }
-      const tlsSocket = tlsConnect({ socket, servername: targetUrl.hostname });
-      tlsSocket.on('error', (err) => finish(err));
-      const req = httpsRequest({
-        host: targetUrl.hostname,
-        port: targetPort,
-        method: 'GET',
-        path: `${targetUrl.pathname}${targetUrl.search}`,
-        headers: { ...headers, Host: targetUrl.host },
-        createConnection: () => tlsSocket
-      }, handleResponse);
-      req.on('error', (err) => {
-        tlsSocket.destroy();
-        finish(err);
-      });
-      req.end();
+      try {
+        const tlsSocket = tlsConnect({
+          socket,
+          ...(isIP(rawHost) === 0 ? { servername: rawHost } : { host: rawHost })
+        });
+        cleanups.push(() => tlsSocket.destroy());
+        tlsSocket.on('error', (err) => finish(err));
+        const req = httpsRequest({
+          host: rawHost,
+          port: targetPort,
+          method: 'GET',
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          headers: { ...headers, Host: targetUrl.host },
+          createConnection: () => tlsSocket
+        }, handleResponse);
+        cleanups.push(() => req.destroy());
+        req.on('error', (err) => {
+          tlsSocket.destroy();
+          finish(err);
+        });
+        req.end();
+      } catch (err) {
+        socket.destroy();
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
     });
     connectReq.on('error', (err) => finish(err));
     connectReq.end();

@@ -168,6 +168,7 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
   }
 
   async getPid(): Promise<number | undefined> {
+    if (!this.isWorkDirAllowed(this.paths.mihomoWorkDir)) return undefined;
     const status = await this.getStatus();
     return status.running && status.mihomoRunning ? status.mihomoPid : undefined;
   }
@@ -184,6 +185,7 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
   }
 
   async stop(): Promise<void> {
+    if (!this.isWorkDirAllowed(this.paths.mihomoWorkDir)) return;
     const status = await this.getStatus();
     if (!status.running) return;
     await this.request<{ ok: boolean }>('POST', '/stop', {}, 8000);

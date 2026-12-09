@@ -239,7 +239,8 @@ describe('M2 TelemetryHub & proxy probes with real Mihomo', () => {
     const [siteResults, ipInfo] = await Promise.all([
       hub.testSites([
         { id: 'ok', name: 'Mock OK', url: `${baseUrl}/ok` },
-        { id: 'bad', name: 'Mock 500', url: `${baseUrl}/bad` }
+        { id: 'bad', name: 'Mock 500', url: `${baseUrl}/bad` },
+        { id: 'ip-https', name: 'IP HTTPS', url: `https://127.0.0.1:${addr.port}/ok` }
       ], settings, 5000),
       hub.testIp(settings, { providers: [`${baseUrl}/ip`], timeoutMs: 5000 })
     ]);
@@ -247,6 +248,8 @@ describe('M2 TelemetryHub & proxy probes with real Mihomo', () => {
     expect(siteResults[0]).toMatchObject({ id: 'ok', ok: true, statusCode: 204 });
     expect(siteResults[0]?.delayMs).toBeGreaterThanOrEqual(0);
     expect(siteResults[1]).toMatchObject({ id: 'bad', ok: false, statusCode: 500 });
+    expect(siteResults[2]).toMatchObject({ id: 'ip-https', ok: false });
+    expect(siteResults[2]?.error ?? '').not.toMatch(/ERR_INVALID_ARG_VALUE|ServerName/i);
 
     expect(ipInfo).toMatchObject({
       ip: '203.0.113.42',
