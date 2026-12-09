@@ -3,7 +3,7 @@ import { FilePlus2, Link2, RefreshCw } from 'lucide-react';
 import type { ProfileItem } from '@clash-verge/shared';
 import type { PageProps } from '../App.js';
 import type { ProfilePatch } from '../api.js';
-import { Badge, Button, Card, EmptyState, Input, Modal, NoticeBanner, Switch, Textarea } from '../components/primitives.js';
+import { Badge, Button, Card, EmptyState, Input, Modal, NoticeBanner, Select, Switch, Textarea } from '../components/primitives.js';
 import { useI18n, type TranslationKey } from '../i18n/index.js';
 import { TrafficUsage } from './HomePage.js';
 
@@ -68,6 +68,12 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
                 useProxyForUpdate: useProxy, allowInsecure: insecure
               });
             }
+            if (dialog.kind === 'meta') {
+              Object.assign(patch, {
+                mergeOverrideId: field('mergeOverrideId'),
+                scriptOverrideId: field('scriptOverrideId')
+              });
+            }
             if (dialog.kind === 'remote') await api.importProfileUrl({ ...patch, url: field('url') });
             else await api.editProfileMeta(dialog.profile.id, patch);
             break;
@@ -89,6 +95,9 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
   }
   const profile = dialog && 'profile' in dialog ? dialog.profile : undefined;
   const remoteFields = dialog?.kind === 'remote' || (dialog?.kind === 'meta' && profile?.type === 'remote');
+  const mergeOverrides = bootstrap.overrides.filter((item) => item.kind === 'merge');
+  const scriptOverrides = bootstrap.overrides.filter((item) => item.kind === 'script');
+  const overrideNameById = new Map(bootstrap.overrides.map((item) => [item.id, item.name]));
   return <div className="cv-stack">
     <div className="cv-row">
       <Button variant="primary" disabled={busy} onClick={() => open({ kind: 'remote' })}><Link2 size={14} aria-hidden />{t('profiles.importUrl')}</Button>
@@ -116,6 +125,12 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
                 <div className="cv-row">
                   <Badge>{t(`profiles.${item.type}`)}</Badge>
                   {active && <Badge tone="info">{t('profiles.active')}</Badge>}
+                  {item.mergeOverrideId && overrideNameById.has(item.mergeOverrideId) && (
+                    <Badge tone="success">Merge: {overrideNameById.get(item.mergeOverrideId)}</Badge>
+                  )}
+                  {item.scriptOverrideId && overrideNameById.has(item.scriptOverrideId) && (
+                    <Badge tone="warning">JS: {overrideNameById.get(item.scriptOverrideId)}</Badge>
+                  )}
                 </div>
                 {item.userInfo && <TrafficUsage info={item.userInfo} />}
                 <div className="cv-muted">{t('profiles.updated', { date: new Date(item.updatedAt).toLocaleString(locale) })}</div>
@@ -150,6 +165,24 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
           <div className="cv-row-between">{t('profiles.useProxy')}<Switch ariaLabel={t('profiles.useProxy')} checked={useProxy} disabled={busy} onChange={setUseProxy} /></div>
           <div className="cv-row-between">{t('profiles.insecure')}<Switch ariaLabel={t('profiles.insecure')} checked={insecure} disabled={busy} onChange={setInsecure} /></div>
         </>}
+        {dialog.kind === 'meta' && (
+          <>
+            <label>
+              {t('profiles.mergeOverride')}
+              <Select name="mergeOverrideId" defaultValue={profile?.mergeOverrideId ?? ''}>
+                <option value="">{t('profiles.overrideNone')}</option>
+                {mergeOverrides.map((ov) => <option key={ov.id} value={ov.id}>{ov.name}</option>)}
+              </Select>
+            </label>
+            <label>
+              {t('profiles.scriptOverride')}
+              <Select name="scriptOverrideId" defaultValue={profile?.scriptOverrideId ?? ''}>
+                <option value="">{t('profiles.overrideNone')}</option>
+                {scriptOverrides.map((ov) => <option key={ov.id} value={ov.id}>{ov.name}</option>)}
+              </Select>
+            </label>
+          </>
+        )}
         {(dialog.kind === 'local' || dialog.kind === 'yaml' || dialog.kind === 'preview') &&
           <label>{t('profiles.yaml')}<Textarea rows={12} spellCheck={false} wrap="off" required readOnly={dialog.kind === 'preview'}
             value={source} onChange={(event) => setSource(event.currentTarget.value)} /></label>}

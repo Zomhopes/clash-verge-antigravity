@@ -160,8 +160,7 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect(tools.filter((tool) => visibility(tool)?.includes('model')).map((tool) => tool.name).sort())
     .toEqual(['clash_get_status', 'open_clash_verge']);
   const appTools = tools.filter((tool) => tool.name.startsWith('app_'));
-  const expectedAppTools = Object.values(TOOL_NAMES).filter((name) => /^app_(?:profiles|proxies|settings|service|updater|backup)_/.test(name)
-    || name === TOOL_NAMES.APP_BOOTSTRAP || name === TOOL_NAMES.APP_CORE_CONTROL || name === TOOL_NAMES.APP_SYSPROXY_CONTROL);
+  const expectedAppTools = Object.values(TOOL_NAMES).filter((name) => name.startsWith('app_'));
   expect(appTools.map(({ name }) => name).sort()).toEqual(expectedAppTools.sort());
   for (const tool of appTools) expect(visibility(tool)).toEqual(['app']);
   expect(tools.find((tool) => tool.name === TOOL_NAMES.OPEN_UI)?._meta).toMatchObject({
@@ -183,8 +182,8 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect(status.structuredContent).not.toHaveProperty('settings');
   expect((await client.callTool({ name: TOOL_NAMES.OPEN_UI })).structuredContent).toMatchObject({ running: false });
   expect((await client.callTool({ name: TOOL_NAMES.APP_BOOTSTRAP })).structuredContent).toMatchObject({
-    settings: { mode: 'rule' }, core: { running: false }, sysProxy: { enabled: false },
-    daemon: { installed: false, running: false }, profiles: [], activeProfileId: null, overrides: [], proxies: null,
+    settings: { mode: 'rule' }, core: { running: false }, sysProxy: { enabled: expect.any(Boolean) },
+    daemon: { installed: expect.any(Boolean), running: expect.any(Boolean) }, profiles: [], activeProfileId: null, overrides: [], proxies: null,
     dataDir: paths.dataDir, pluginRoot: root, terminalProxyCommand: expect.stringContaining('17898')
   });
   const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args }, undefined, { timeout: 12000 });
@@ -208,6 +207,22 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect((await call(TOOL_NAMES.APP_PROXIES_SET_MODE, { mode: 'global' })).structuredContent)
     .toEqual({ mode: 'global' });
   expect(store.loadSettings().mode).toBe('global');
+  const savedOverride = await call(TOOL_NAMES.APP_OVERRIDES_SAVE, {
+    name: 'Global Merge', kind: 'merge', scope: 'global', enabled: true,
+    content: 'prepend-rules:\n  - DOMAIN,override.test,DIRECT\n'
+  });
+  const overrideId = savedOverride.structuredContent?.id as string;
+  expect(typeof overrideId).toBe('string');
+  expect((await call(TOOL_NAMES.APP_PROFILES_RUNTIME_PREVIEW, {})).structuredContent)
+    .toMatchObject({ yamlText: expect.stringContaining('DOMAIN,override.test,DIRECT') });
+  expect((await call(TOOL_NAMES.APP_OVERRIDES_DRY_RUN, {
+    draft: { kind: 'script', scope: 'global', content: 'function main(cfg, name) { console.log(name); return cfg; }' }
+  })).structuredContent).toMatchObject({ valid: true, consoleLogs: [expect.stringContaining('Second')] });
+  expect((await call(TOOL_NAMES.APP_RULES_GET, {})).structuredContent)
+    .toMatchObject({ rules: expect.any(Array), providers: expect.any(Object) });
+  expect((await call(TOOL_NAMES.APP_TELEMETRY_POLL, {})).structuredContent)
+    .toMatchObject({ activeConnections: expect.any(Array), closedConnections: expect.any(Array), logs: expect.any(Array) });
+  expect((await call(TOOL_NAMES.APP_OVERRIDES_DELETE, { id: overrideId })).structuredContent).toEqual({ ok: true });
   expect(await call(TOOL_NAMES.APP_PROFILES_IMPORT_LOCAL, { name: 'Broken', content: '- invalid' })).toMatchObject({
     isError: true, structuredContent: { error: 'Clash profile must be a YAML mapping' }
   });

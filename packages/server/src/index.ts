@@ -17,10 +17,12 @@ import { applyRuntimeConfig } from './config-builder.js';
 import { CoreManager } from './core-manager.js';
 import { DaemonClient } from './daemon-client.js';
 import { formatProxiesPayload, MihomoApiClient } from './mihomo-api.js';
+import { OverrideEngine } from './override-engine.js';
 import { resolveAppPaths } from './paths.js';
 import { ProfileManager } from './profile-manager.js';
 import { PluginStore } from './store.js';
 import { buildTerminalProxyCommand, SysProxyManager } from './sysproxy.js';
+import { TelemetryHub } from './telemetry-hub.js';
 import { AssetUpdater } from './updater.js';
 
 const text = z.string();
@@ -74,14 +76,18 @@ export function createClashVergeServer(options?: {
   const store = new PluginStore(paths);
   const daemon = new DaemonClient(paths);
   const core = new CoreManager(paths, { daemonDelegate: daemon });
-  const profiles = new ProfileManager(paths, store, core);
+  const overrides = new OverrideEngine(paths, store, core);
+  const overrideHook = overrides.createHook();
+  const profiles = new ProfileManager(paths, store, core, { overrideHook });
   const sysProxy = new SysProxyManager(undefined, daemon);
   const updater = new AssetUpdater(paths, core);
   const backup = new BackupManager(paths, store);
-  const api = new MihomoApiClient(() => {
+  const getControllerEndpoint = () => {
     const settings = store.loadSettings();
     return { host: settings.controllerHost, port: settings.controllerPort, secret: settings.controllerSecret };
-  });
+  };
+  const api = new MihomoApiClient(getControllerEndpoint);
+  const telemetry = new TelemetryHub(getControllerEndpoint);
   const server = new Server({ name: 'clash-verge', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } });
   const tools = new Map<string, { definition: Tool; call: (args: unknown) => object | Promise<object> }>();
   let autoStartPromise: Promise<void> = Promise.resolve();
@@ -135,7 +141,9 @@ export function createClashVergeServer(options?: {
     if (coreChanged) {
       const { items, activeProfileId } = profiles.list();
       const profile = items.find((item) => item.id === activeProfileId) ?? null;
-      const applied = await applyRuntimeConfig(paths, core, next, profile ? profiles.readFile(profile.id) : null, profile);
+      const applied = await applyRuntimeConfig(
+        paths, core, next, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
+      );
       if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
       const controllerChanged = previous.controllerHost !== next.controllerHost
         || previous.controllerPort !== next.controllerPort || previous.controllerSecret !== next.controllerSecret;
@@ -178,7 +186,9 @@ export function createClashVergeServer(options?: {
     const syncConfig = async (targetSettings: Settings) => {
       const { items, activeProfileId } = profiles.list();
       const profile = items.find((item) => item.id === activeProfileId) ?? null;
-      await applyRuntimeConfig(paths, core, targetSettings, profile ? profiles.readFile(profile.id) : null, profile);
+      await applyRuntimeConfig(
+        paths, core, targetSettings, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
+      );
     };
     switch (action) {
       case 'start':
@@ -214,7 +224,32 @@ export function createClashVergeServer(options?: {
   register(T.APP_PROFILES_UPDATE, 'Refresh a subscription', id, ({ id }) => profiles.update(id));
   register(T.APP_PROFILES_UPDATE_ALL, 'Refresh all subscriptions', empty, () => profiles.updateAll());
   register(T.APP_PROFILES_SELECT, 'Activate a profile', id, ({ id }) => profiles.select(id));
-  register(T.APP_PROFILES_EDIT_META, 'Edit profile metadata', id.extend({ patch: profilePatch }), ({ id, patch }) => profiles.editMeta(id, patch));
+  register(T.APP_PROFILES_EDIT_META, 'Edit profile metadata', id.extend({ patch: profilePatch }), async ({ id, patch }) => {
+    const before = profiles.list().items.find((item) => item.id === id);
+    const normalizedPatch = {
+      ...patch,
+      ...(patch.mergeOverrideId === '' ? { mergeOverrideId: undefined } : {}),
+      ...(patch.scriptOverrideId === '' ? { scriptOverrideId: undefined } : {})
+    };
+    const updated = profiles.editMeta(id, normalizedPatch);
+    const isActive = profiles.list().activeProfileId === id;
+    const overrideBindingChanged = before
+      && (before.mergeOverrideId !== updated.mergeOverrideId || before.scriptOverrideId !== updated.scriptOverrideId);
+    if (isActive && overrideBindingChanged) {
+      try {
+        await profiles.reapplyActive();
+      } catch (error) {
+        if (before) {
+          profiles.editMeta(id, {
+            mergeOverrideId: before.mergeOverrideId,
+            scriptOverrideId: before.scriptOverrideId
+          });
+        }
+        throw error;
+      }
+    }
+    return updated;
+  });
   register(T.APP_PROFILES_READ_FILE, 'Read profile YAML', id, ({ id }) => ({ content: profiles.readFile(id) }));
   register(T.APP_PROFILES_SAVE_FILE, 'Save profile YAML', id.extend({ content: text }), async ({ id, content }) => {
     await profiles.saveFile(id, content);
@@ -250,6 +285,123 @@ export function createClashVergeServer(options?: {
     await api.updateProxyProvider(name);
     return { ok: true };
   });
+
+  const overrideKind = z.enum(['merge', 'script']);
+  const overrideScope = z.enum(['global', 'profile']);
+  register(T.APP_OVERRIDES_LIST, 'List config overrides', empty, () => ({ items: overrides.list() }));
+  register(T.APP_OVERRIDES_READ, 'Read an override file', id, ({ id }) => overrides.read(id));
+  register(T.APP_OVERRIDES_SAVE, 'Create or update an override', z.object({
+    id: name.optional(),
+    name,
+    kind: overrideKind,
+    scope: overrideScope,
+    enabled: flag.optional(),
+    content: text
+  }), async (input) => {
+    const previousList = overrides.list();
+    const existing = input.id ? previousList.find((entry) => entry.id === input.id) : undefined;
+    const previousFilePath = existing ? join(paths.overridesDir, existing.file) : null;
+    const previousFileContent = previousFilePath && existsSync(previousFilePath)
+      ? readFileSync(previousFilePath, 'utf8')
+      : null;
+
+    const saved = overrides.save(input);
+    const { items: profileItems, activeProfileId } = profiles.list();
+    const activeProfile = profileItems.find((item) => item.id === activeProfileId) ?? null;
+    const affectsActive = (saved.scope === 'global' && (saved.enabled || existing?.enabled))
+      || (activeProfile?.mergeOverrideId === saved.id || activeProfile?.scriptOverrideId === saved.id);
+
+    if (affectsActive) {
+      const settings = store.loadSettings();
+      const status = await core.getStatus(settings);
+      if (status.running) {
+        try {
+          await profiles.reapplyActive();
+        } catch (error) {
+          overrides.restoreSnapshot(previousList, {
+            path: previousFilePath ?? join(paths.overridesDir, saved.file),
+            content: previousFileContent
+          });
+          throw error;
+        }
+      }
+    }
+    return saved;
+  });
+  register(T.APP_OVERRIDES_DELETE, 'Delete an override', id, async ({ id }) => {
+    const { affectedActive } = overrides.remove(id);
+    if (affectedActive) {
+      const settings = store.loadSettings();
+      if ((await core.getStatus(settings)).running) {
+        await profiles.reapplyActive();
+      }
+    }
+    return { ok: true };
+  });
+  register(T.APP_OVERRIDES_DRY_RUN, 'Dry-run override pipeline without replacing runtime config', z.object({
+    profileId: name.optional(),
+    draft: z.object({
+      id: name.optional(),
+      name: text.optional(),
+      kind: overrideKind,
+      scope: overrideScope,
+      enabled: flag.optional(),
+      content: text
+    }).optional()
+  }), ({ profileId, draft }) => overrides.dryRun({ profileId, draft }, (profile) => profiles.readFile(profile.id)));
+
+  register(T.APP_TELEMETRY_POLL, 'Poll live traffic, memory, connections and logs', z.object({
+    sinceLogId: z.number().int().nonnegative().optional(),
+    logLevel: z.enum(['debug', 'info', 'warning', 'error', 'silent']).optional(),
+    clearLogs: flag.optional(),
+    clearClosed: flag.optional()
+  }), (args) => telemetry.poll({
+    ...args,
+    logLevel: args.logLevel ?? store.loadSettings().logLevel
+  }));
+  register(T.APP_CONNECTIONS_CLOSE, 'Close one or all active connections', z.object({
+    id: name.optional()
+  }), async ({ id: connId }) => {
+    if (connId) await api.closeConnection(connId);
+    else await api.closeAllConnections();
+    return { ok: true };
+  });
+  register(T.APP_RULES_GET, 'List active routing rules and rule providers', empty, async () => {
+    const [{ rules }, { providers }] = await Promise.all([api.getRules(), api.getRuleProviders()]);
+    return { rules: rules ?? [], providers: providers ?? {} };
+  });
+  register(T.APP_RULES_UPDATE_PROVIDER, 'Refresh one or all rule providers', z.object({
+    name: name.optional()
+  }), async ({ name: providerName }) => {
+    if (providerName && providerName !== '__all__') {
+      await api.updateRuleProvider(providerName);
+      return { ok: true, updated: [providerName] };
+    }
+    const { providers } = await api.getRuleProviders();
+    const names = Object.keys(providers ?? {});
+    const updated: string[] = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    for (const itemName of names) {
+      try {
+        await api.updateRuleProvider(itemName);
+        updated.push(itemName);
+      } catch (error) {
+        failed.push({ name: itemName, error: (error as Error).message });
+      }
+    }
+    return { ok: failed.length === 0, updated, failed };
+  });
+  register(T.APP_TEST_SITES, 'Test site reachability and latency via local proxy', z.object({
+    sites: z.array(z.object({ id: name, name, url: z.url(), builtin: flag.optional() })).optional(),
+    timeoutMs: timeout.optional()
+  }), async ({ sites, timeoutMs }) => {
+    const settings = store.loadSettings();
+    const targetSites = sites?.length ? sites : settings.testSites;
+    return { results: await telemetry.testSites(targetSites, settings, timeoutMs ?? 8000) };
+  });
+  register(T.APP_TEST_IP, 'Check current exit IP and location via proxy', z.object({
+    timeoutMs: timeout.optional()
+  }), ({ timeoutMs }) => telemetry.testIp(store.loadSettings(), { timeoutMs }));
   register(T.APP_SETTINGS_GET, 'Read app settings', empty, () => store.loadSettings());
   register(T.APP_SETTINGS_UPDATE, 'Update app settings', settingsPatch.extend({ patch: settingsPatch.optional() }), (args) => {
     const { patch, ...direct } = args;
@@ -277,7 +429,7 @@ export function createClashVergeServer(options?: {
     const { items, activeProfileId } = profiles.list();
     const profile = items.find((item) => item.id === activeProfileId) ?? null;
     const applied = await applyRuntimeConfig(
-      paths, core, safeRestored, profile ? profiles.readFile(profile.id) : null, profile
+      paths, core, safeRestored, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
     );
     if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
     const current = await core.getStatus(previous);
@@ -385,14 +537,20 @@ export function createClashVergeServer(options?: {
       if (!disposed && status.running && settings.sysProxy.enable) {
         await sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false });
       }
-      if (!disposed) sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
+      if (!disposed) {
+        sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
+        profiles.startAutoUpdateScheduler(reportError);
+      }
     }).catch(reportError);
   }
   let disposal: Promise<void> | undefined;
   const dispose = () => disposal ??= (async () => {
     disposed = true;
+    telemetry.dispose();
+    profiles.stopAutoUpdateScheduler();
     sysProxy.stopGuard();
     await autoStartPromise;
+    profiles.stopAutoUpdateScheduler();
     sysProxy.stopGuard();
     await core.dispose(store.loadSettings().stopCoreOnExit);
   })();

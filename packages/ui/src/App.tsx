@@ -1,16 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { App as McpApp } from '@modelcontextprotocol/ext-apps';
 import type { BootstrapPayload, ProxyMode, UiLanguage } from '@clash-verge/shared';
-import { Folder, House, Network, RefreshCw, Settings2, Shield } from 'lucide-react';
+import {
+  Activity, FileCode2, Folder, Gauge, House, Network, RefreshCw, ScrollText, Settings2, Shield, Terminal
+} from 'lucide-react';
 import { ClashVergeApi } from './api.js';
 import { Badge, Button, NoticeBanner, SegmentedControl, Select } from './components/primitives.js';
 import { I18nProvider, useI18n, type TranslationKey } from './i18n/index.js';
+import { ConnectionsPage } from './pages/ConnectionsPage.js';
 import { HomePage } from './pages/HomePage.js';
+import { LogsPage } from './pages/LogsPage.js';
+import { OverridesPage } from './pages/OverridesPage.js';
 import { ProxiesPage } from './pages/ProxiesPage.js';
 import { ProfilesPage } from './pages/ProfilesPage.js';
+import { RulesPage } from './pages/RulesPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
+import { TestPage } from './pages/TestPage.js';
 
-const pages = { home: House, proxies: Network, profiles: Folder, settings: Settings2 };
+const pages = {
+  home: House,
+  proxies: Network,
+  profiles: Folder,
+  overrides: FileCode2,
+  connections: Activity,
+  rules: ScrollText,
+  logs: Terminal,
+  test: Gauge,
+  settings: Settings2
+};
 type Page = keyof typeof pages;
 type Tone = 'success' | 'danger' | 'info';
 type Notify = (tone: Tone, message: string) => void;
@@ -74,14 +91,14 @@ function Shell({ api, bootstrap, refresh, refreshProxies }: {
     <div className="cv-shell">
       <aside className="cv-sidebar">
         <div className="cv-brand">
-          <Shield size={21} aria-hidden style={{ flexShrink: 0, color: 'var(--cv-text-info)' }} />
+          <Shield size={18} aria-hidden style={{ flexShrink: 0, color: 'var(--cv-text-info)' }} />
           <div style={{ minWidth: 0 }}>
             <div className="cv-brand-title">{t('app.title')}</div>
             {core && <Badge tone={core.running ? 'success' : 'warning'}>{t(core.running ? 'app.running' : 'app.stopped')}</Badge>}
           </div>
         </div>
         <nav className="cv-nav" aria-label={t('app.navigation')}>{navigate(false)}</nav>
-        {core && <div className="cv-muted" style={{ overflowWrap: 'anywhere' }}>
+        {core && <div className="cv-sidebar-footer">
           {t('app.versionPort', { version: core.version || t('app.unavailable'), port: core.mixedPort })}
         </div>}
       </aside>
@@ -117,6 +134,11 @@ function Shell({ api, bootstrap, refresh, refreshProxies }: {
             {props && page === 'home' && <HomePage {...props} openProfiles={() => setPage('profiles')} />}
             {props && page === 'proxies' && <ProxiesPage {...props} />}
             {props && page === 'profiles' && <ProfilesPage {...props} />}
+            {props && page === 'overrides' && <OverridesPage {...props} />}
+            {props && page === 'connections' && <ConnectionsPage {...props} />}
+            {props && page === 'rules' && <RulesPage {...props} />}
+            {props && page === 'logs' && <LogsPage {...props} />}
+            {props && page === 'test' && <TestPage {...props} />}
             {props && page === 'settings' && <SettingsPage {...props} />}
           </div>
         </div>

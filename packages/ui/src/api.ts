@@ -1,12 +1,14 @@
 import type { App as McpApp } from '@modelcontextprotocol/ext-apps';
 import {
   TOOL_NAMES as T, type BackupEntry, type BootstrapPayload, type CoreStatus, type DaemonServiceStatus,
-  type ProfileItem, type ProxiesPayload, type ProxyMode, type Settings, type SysProxyConfig,
-  type SysProxyStatus, type ToolName, type UpdateCheckResult, type WebDavConfig
+  type IpInfoResult, type LogLevel, type OverrideDryRunResult, type OverrideItem, type OverrideKind,
+  type ProfileItem, type ProxiesPayload, type ProxyMode, type RulesPayload, type Settings,
+  type SiteTestResult, type SysProxyConfig, type SysProxyStatus, type TelemetryPayload, type TestSiteItem,
+  type ToolName, type UpdateCheckResult, type WebDavConfig
 } from '@clash-verge/shared';
 
 export type ProfilePatch = Partial<Pick<ProfileItem, 'name' | 'url' | 'userAgent' | 'updateIntervalHours'
-  | 'useProxyForUpdate' | 'allowInsecure'>>;
+  | 'useProxyForUpdate' | 'allowInsecure' | 'mergeOverrideId' | 'scriptOverrideId'>>;
 type DelayOptions = { url?: string; timeoutMs?: number };
 type Ok = { ok: boolean };
 
@@ -51,6 +53,37 @@ export class ClashVergeApi {
   }
   setProxyMode(mode: ProxyMode) { return this.call<{ mode: ProxyMode }>(T.APP_PROXIES_SET_MODE, { mode }); }
   updateProxyProvider(name: string) { return this.call<Ok>(T.APP_PROXIES_UPDATE_PROVIDER, { name }); }
+  listOverrides() { return this.call<{ items: OverrideItem[] }>(T.APP_OVERRIDES_LIST); }
+  readOverride(id: string) { return this.call<{ item: OverrideItem; content: string }>(T.APP_OVERRIDES_READ, { id }); }
+  saveOverride(args: { id?: string; name: string; kind: OverrideKind; scope: 'global' | 'profile'; enabled?: boolean; content: string }) {
+    return this.call<OverrideItem>(T.APP_OVERRIDES_SAVE, args);
+  }
+  deleteOverride(id: string) { return this.call<Ok>(T.APP_OVERRIDES_DELETE, { id }); }
+  dryRunOverride(args: {
+    profileId?: string;
+    draft?: { id?: string; name?: string; kind: OverrideKind; scope: 'global' | 'profile'; enabled?: boolean; content: string };
+  }) {
+    return this.call<OverrideDryRunResult>(T.APP_OVERRIDES_DRY_RUN, args);
+  }
+  pollTelemetry(args?: { sinceLogId?: number; logLevel?: LogLevel; clearLogs?: boolean; clearClosed?: boolean }) {
+    return this.call<TelemetryPayload>(T.APP_TELEMETRY_POLL, args);
+  }
+  closeConnection(id?: string) { return this.call<Ok>(T.APP_CONNECTIONS_CLOSE, id ? { id } : {}); }
+  getRules() { return this.call<RulesPayload>(T.APP_RULES_GET); }
+  updateRuleProvider(name?: string) {
+    return this.call<{ ok: boolean; updated: string[]; failed?: Array<{ name: string; error: string }> }>(
+      T.APP_RULES_UPDATE_PROVIDER, name ? { name } : {}
+    );
+  }
+  testSites(sites?: TestSiteItem[], timeoutMs?: number) {
+    return this.call<{ results: SiteTestResult[] }>(T.APP_TEST_SITES, {
+      ...(sites ? { sites } : {}),
+      ...(timeoutMs ? { timeoutMs } : {})
+    });
+  }
+  testIp(timeoutMs?: number) {
+    return this.call<IpInfoResult>(T.APP_TEST_IP, timeoutMs ? { timeoutMs } : {});
+  }
   getSettings() { return this.call<Settings>(T.APP_SETTINGS_GET); }
   updateSettings(patch: Partial<Settings>) { return this.call<Settings>(T.APP_SETTINGS_UPDATE, { patch }); }
   getServiceStatus() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_STATUS); }

@@ -5,7 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { basename, join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import type { CoreStatus, ProfileItem, SubscriptionUserInfo } from '@clash-verge/shared';
-import { applyRuntimeConfig, buildRuntimeConfigObject, parseConfigMapping } from './config-builder.js';
+import { applyRuntimeConfig, buildRuntimeConfigObject, parseConfigMapping, type OverridePipelineHook } from './config-builder.js';
 import type { CoreManager } from './core-manager.js';
 import { MihomoApiClient } from './mihomo-api.js';
 import type { AppPaths } from './paths.js';
@@ -49,13 +49,17 @@ function subscriptionFilename(value: string | null): string | undefined {
 
 export class ProfileManager {
   private readonly fetchFn: typeof fetch;
+  private readonly overrideHook?: OverridePipelineHook;
   private pending = Promise.resolve();
+  private schedulerTimer?: NodeJS.Timeout;
+  private startupTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly paths: AppPaths, private readonly store: PluginStore, private readonly coreManager: CoreManager,
-    options?: { fetchFn?: typeof fetch }
+    options?: { fetchFn?: typeof fetch; overrideHook?: OverridePipelineHook }
   ) {
     this.fetchFn = options?.fetchFn ?? fetch;
+    this.overrideHook = options?.overrideHook;
   }
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -230,7 +234,7 @@ export class ProfileManager {
 
   private async apply(content: string | null, profile: ProfileItem | null): Promise<CoreStatus> {
     const settings = this.store.loadSettings();
-    const result = await applyRuntimeConfig(this.paths, this.coreManager, settings, content, profile);
+    const result = await applyRuntimeConfig(this.paths, this.coreManager, settings, content, profile, this.overrideHook);
     if (!result.ok) throw new Error(result.validationOutput.trim() || result.error);
     const core = await this.coreManager.reloadOrRestart(settings, false);
     if (!core.running) throw new Error(core.lastError || 'Mihomo did not start');
@@ -239,6 +243,54 @@ export class ProfileManager {
     }));
     await Promise.allSettled(Object.entries(settings.selectedNodes).map(([group, node]) => api.selectProxy(group, node)));
     return core;
+  }
+
+  reapplyActive(): Promise<CoreStatus> {
+    return this.serialize(async () => {
+      const { items, activeProfileId } = this.list();
+      const active = items.find((item) => item.id === activeProfileId) ?? null;
+      return this.apply(active ? this.readFile(active.id) : null, active);
+    });
+  }
+
+  async checkDueAutoUpdates(now = Date.now()): Promise<{ updated: string[]; failed: Array<{ id: string; error: string }> }> {
+    const updated: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    const due = this.list().items.filter((item) =>
+      item.type === 'remote' && !!item.url && item.updateIntervalHours > 0
+      && now - item.updatedAt >= item.updateIntervalHours * 3600_000
+    );
+    for (const item of due) {
+      try {
+        await this.update(item.id);
+        updated.push(item.id);
+      } catch (error) {
+        failed.push({ id: item.id, error: (error as Error).message });
+      }
+    }
+    return { updated, failed };
+  }
+
+  startAutoUpdateScheduler(onError?: (error: unknown) => void, intervalMs = 5 * 60_000, startupDelayMs = 15_000): void {
+    this.stopAutoUpdateScheduler();
+    const runTick = () => {
+      void this.checkDueAutoUpdates().catch((err) => onError?.(err));
+    };
+    this.startupTimer = setTimeout(runTick, startupDelayMs);
+    this.startupTimer.unref();
+    this.schedulerTimer = setInterval(runTick, intervalMs);
+    this.schedulerTimer.unref();
+  }
+
+  stopAutoUpdateScheduler(): void {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = undefined;
+    }
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = undefined;
+    }
   }
 
   private async add(item: ProfileItem, content: string): Promise<ProfileItem> {
@@ -357,7 +409,7 @@ export class ProfileManager {
     const profileId = id ?? this.list().activeProfileId;
     const profile = profileId ? this.profile(profileId) : null;
     return (await buildRuntimeConfigObject(
-      profile ? this.readFile(profile.id) : null, this.store.loadSettings(), profile
+      profile ? this.readFile(profile.id) : null, this.store.loadSettings(), profile, this.overrideHook
     )).yamlText;
   }
 }
