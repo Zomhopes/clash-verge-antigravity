@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  APP_ONLY_META, DAEMON_SOCKET_PATH, OPEN_UI_META, TOOL_NAMES as T, UI_RESOURCE_MIME, UI_RESOURCE_URI,
+  APP_ONLY_META, OPEN_UI_META, TOOL_NAMES as T, UI_RESOURCE_MIME, UI_RESOURCE_URI,
   type BootstrapPayload, type PublicStatusSummary, type Settings, type ToolName
 } from '@clash-verge/shared';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -12,13 +12,16 @@ import {
   type Tool
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
+import { BackupManager } from './backup.js';
 import { applyRuntimeConfig } from './config-builder.js';
 import { CoreManager } from './core-manager.js';
+import { DaemonClient } from './daemon-client.js';
 import { formatProxiesPayload, MihomoApiClient } from './mihomo-api.js';
 import { resolveAppPaths } from './paths.js';
 import { ProfileManager } from './profile-manager.js';
 import { PluginStore } from './store.js';
 import { buildTerminalProxyCommand, SysProxyManager } from './sysproxy.js';
+import { AssetUpdater } from './updater.js';
 
 const text = z.string();
 const name = text.min(1);
@@ -39,6 +42,7 @@ const profilePatch = remoteOptions.extend({
   url: z.url().optional(), mergeOverrideId: text.optional(), scriptOverrideId: text.optional()
 });
 const optionalPort = port.nullable();
+const webdavPatch = z.object({ url: text, username: text, password: text, directory: text }).partial();
 const settingsPatch = z.object({
   language: z.enum(['auto', 'zh-CN', 'en-US']), mode, mixedPort: port.min(1), httpPort: optionalPort, socksPort: optionalPort,
   controllerHost: name, controllerPort: port.min(1), controllerSecret: text,
@@ -55,7 +59,7 @@ const settingsPatch = z.object({
     fakeIpFilter: strings, defaultNameserver: strings, nameserver: strings, fallback: strings,
     fallbackFilterGeoip: flag, fallbackFilterGeoipCode: text, rawYaml: text
   }).partial(),
-  webdav: z.object({ url: text, username: text, password: text, directory: text }).partial(),
+  webdav: webdavPatch,
   selectedNodes: z.record(text, text),
   testSites: z.array(z.object({ id: name, name, url: z.url(), builtin: flag.optional() }))
 }).partial();
@@ -68,9 +72,12 @@ export function createClashVergeServer(options?: {
 }): Server {
   const paths = resolveAppPaths(options);
   const store = new PluginStore(paths);
-  const core = new CoreManager(paths);
+  const daemon = new DaemonClient(paths);
+  const core = new CoreManager(paths, { daemonDelegate: daemon });
   const profiles = new ProfileManager(paths, store, core);
-  const sysProxy = new SysProxyManager();
+  const sysProxy = new SysProxyManager(undefined, daemon);
+  const updater = new AssetUpdater(paths, core);
+  const backup = new BackupManager(paths, store);
   const api = new MihomoApiClient(() => {
     const settings = store.loadSettings();
     return { host: settings.controllerHost, port: settings.controllerPort, secret: settings.controllerSecret };
@@ -118,6 +125,12 @@ export function createClashVergeServer(options?: {
       'allowLan', 'ipv6', 'unifiedDelay', 'tcpConcurrent', 'findProcessMode', 'geodataMode', 'logLevel',
       'silentDaemon', 'tun', 'dns'
     ];
+    if (next.tun.enable) {
+      const daemonStatus = await daemon.getStatus();
+      if (!daemonStatus.running) {
+        throw new Error('Privileged service is not running. Install it in Settings -> TUN & Service first.');
+      }
+    }
     const coreChanged = coreKeys.some((k) => JSON.stringify(previous[k]) !== JSON.stringify(next[k]));
     if (coreChanged) {
       const { items, activeProfileId } = profiles.list();
@@ -146,9 +159,13 @@ export function createClashVergeServer(options?: {
   register(T.APP_BOOTSTRAP, 'Load app state', empty, async (): Promise<BootstrapPayload> => {
     const settings = store.loadSettings();
     const { items, activeProfileId } = profiles.list();
-    const [status, proxy] = await Promise.all([core.getStatus(settings), sysProxy.getStatus(settings.sysProxy, settings.mixedPort)]);
+    const [status, proxy, daemonStatus] = await Promise.all([
+      core.getStatus(settings),
+      sysProxy.getStatus(settings.sysProxy, settings.mixedPort),
+      daemon.getStatus()
+    ]);
     return {
-      settings, core: status, sysProxy: proxy, daemon: { installed: false, running: false, socketPath: DAEMON_SOCKET_PATH },
+      settings, core: status, sysProxy: proxy, daemon: daemonStatus,
       profiles: items, activeProfileId, overrides: store.loadOverrides(),
       proxies: status.running ? await proxyPayload(settings) : null, dataDir: paths.dataDir, pluginRoot: paths.pluginRoot,
       terminalProxyCommand: buildTerminalProxyCommand(settings.sysProxy.host, settings.mixedPort)
@@ -251,6 +268,82 @@ export function createClashVergeServer(options?: {
       webdav: { ...previous.webdav, ...cleaned.webdav },
       selectedNodes: { ...previous.selectedNodes, ...cleaned.selectedNodes }
     }, previous);
+  });
+
+  async function applyRestoredSettings(previous: Settings, restored: Settings): Promise<void> {
+    const safeRestored = restored.tun.enable && !(await daemon.getStatus()).running
+      ? store.updateSettings({ tun: { enable: false } })
+      : restored;
+    const { items, activeProfileId } = profiles.list();
+    const profile = items.find((item) => item.id === activeProfileId) ?? null;
+    const applied = await applyRuntimeConfig(
+      paths, core, safeRestored, profile ? profiles.readFile(profile.id) : null, profile
+    );
+    if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
+    const current = await core.getStatus(previous);
+    if (current.running) {
+      const controllerChanged = previous.controllerHost !== safeRestored.controllerHost
+        || previous.controllerPort !== safeRestored.controllerPort
+        || previous.controllerSecret !== safeRestored.controllerSecret;
+      await core.reloadOrRestart(safeRestored, controllerChanged);
+    }
+    if (safeRestored.silentDaemon) core.syncLaunchAgentRunner(safeRestored);
+    sysProxy.configureGuard(safeRestored.sysProxy, safeRestored.mixedPort);
+  }
+
+  register(T.APP_SERVICE_STATUS, 'Read privileged daemon status', empty, () => daemon.getStatus());
+  register(T.APP_SERVICE_INSTALL, 'Install privileged LaunchDaemon service', empty, async () => {
+    const status = await daemon.install();
+    const settings = store.loadSettings();
+    if (settings.silentDaemon) core.syncLaunchAgentRunner(settings);
+    return status;
+  });
+  register(T.APP_SERVICE_UNINSTALL, 'Uninstall privileged LaunchDaemon service', empty, async () => {
+    const previous = store.loadSettings();
+    if (previous.tun.enable) {
+      const next = { ...previous, tun: { ...previous.tun, enable: false } };
+      await applySettings(next, previous);
+    } else if (await daemon.getPid()) {
+      await daemon.stop();
+    }
+    return daemon.uninstall();
+  });
+  register(T.APP_UPDATER_CHECK, 'Check Mihomo and Geo database updates', empty, () => updater.checkUpdates(store.loadSettings()));
+  register(T.APP_UPDATER_APPLY, 'Apply Mihomo or Geo database update', z.object({
+    target: z.enum(['mihomo', 'geo', 'all'])
+  }), ({ target }) => updater.applyUpdate(target, store.loadSettings()));
+  register(T.APP_BACKUP_EXPORT, 'Export local configuration backup', empty, () => {
+    const { filename, content } = backup.exportLocal();
+    return { filename, content };
+  });
+  register(T.APP_BACKUP_IMPORT, 'Import local configuration backup', z.object({ content: text }), async ({ content }) => {
+    const previous = store.loadSettings();
+    const restored = backup.importLocal(content);
+    await applyRestoredSettings(previous, restored.settings);
+    return { ok: true, profileCount: restored.profileCount, overrideCount: restored.overrideCount };
+  });
+  register(T.APP_BACKUP_WEBDAV, 'Manage WebDAV configuration backups', z.object({
+    action: z.enum(['test', 'list', 'upload', 'restore', 'delete']),
+    name: name.optional(),
+    config: webdavPatch.optional()
+  }), async ({ action, name: backupName, config }) => {
+    const previous = store.loadSettings();
+    const effective = { ...previous.webdav, ...config };
+    switch (action) {
+      case 'test': return backup.testWebDav(effective);
+      case 'list': return backup.listWebDav(effective);
+      case 'upload': return backup.uploadWebDav(effective);
+      case 'restore': {
+        if (!backupName) throw new Error('Backup name is required for restore');
+        const restored = await backup.restoreWebDav(effective, backupName);
+        await applyRestoredSettings(previous, restored.settings);
+        return { ok: true, profileCount: restored.profileCount, overrideCount: restored.overrideCount };
+      }
+      case 'delete': {
+        if (!backupName) throw new Error('Backup name is required for delete');
+        return backup.deleteWebDav(effective, backupName);
+      }
+    }
   });
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...tools.values()].map(({ definition }) => definition) }));

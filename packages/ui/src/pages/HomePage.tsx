@@ -25,7 +25,7 @@ export function TrafficUsage({ info }: { info: SubscriptionUserInfo }) {
 
 export function HomePage({ api, bootstrap, busy, run, notify, openProfiles }: PageProps & { openProfiles: () => void }) {
   const { t, locale } = useI18n();
-  const { core, settings, sysProxy } = bootstrap;
+  const { core, settings, sysProxy, daemon } = bootstrap;
   const active = bootstrap.profiles.find(({ id }) => id === bootstrap.activeProfileId);
   const command = bootstrap.terminalProxyCommand;
   type CoreAction = Parameters<typeof api.controlCore>[0];
@@ -90,6 +90,19 @@ export function HomePage({ api, bootstrap, busy, run, notify, openProfiles }: Pa
             {sysProxy.externalProxy && <div style={{ marginTop: 4 }}>
               <Badge tone="warning">{t('home.externalProxy', { proxy: sysProxy.externalProxy, port: core.mixedPort })}</Badge>
             </div>}
+          </div>
+          <div>
+            <div className="cv-row-between"><span>{t('home.tunMode')}</span>
+              <Switch ariaLabel={t('home.tunMode')} checked={settings.tun.enable} disabled={busy || (!daemon.running && !settings.tun.enable)}
+                onChange={(enable) => void run(() => api.updateSettings({ tun: { ...settings.tun, enable } }))} /></div>
+            <div className="cv-row-between" style={{ marginTop: 4 }}>
+              <span className="cv-muted">
+                {daemon.running ? t('service.passwordlessReady') : t('service.installPrompt')}
+              </span>
+              {!daemon.running && <Button size="sm" variant="primary" disabled={busy} onClick={() => {
+                void run(() => api.installService()).then((ok) => { if (ok) notify('success', t('service.installedOk')); });
+              }}>{t('service.install')}</Button>}
+            </div>
           </div>
           <div>
             <div className="cv-row-between"><span>{t('home.silentDaemon')}</span>

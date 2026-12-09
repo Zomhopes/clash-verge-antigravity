@@ -10,6 +10,7 @@ const target = resolve(args.find((arg) => arg.startsWith('--target='))?.slice('-
   || join(homedir(), '.gemini/config/plugins/clash-verge'));
 const files = [
   ['packages/server/dist/server.mjs', 'dist/server.mjs'],
+  ['packages/daemon/dist/daemon.mjs', 'dist/daemon.mjs'],
   ['packages/ui/dist/index.html', 'dist/ui/index.html'],
   ['plugin-manifest/plugin.json', 'plugin.json'],
   ['plugin-manifest/mcp_config.json', 'mcp_config.json'],

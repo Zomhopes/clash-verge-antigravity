@@ -4,7 +4,14 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { LAUNCH_AGENT_LABEL, type CoreHostingMode, type CoreStatus, type Settings } from '@clash-verge/shared';
+import {
+  DAEMON_SOCKET_PATH,
+  DAEMON_SUPPORT_DIR,
+  LAUNCH_AGENT_LABEL,
+  type CoreHostingMode,
+  type CoreStatus,
+  type Settings
+} from '@clash-verge/shared';
 import { stringify } from 'yaml';
 import { controllerAddress, MihomoApiClient } from './mihomo-api.js';
 import { ensureAppDirs, ensureGeoAssets, GEO_ASSETS, resolveActiveMihomoBinary, type AppPaths } from './paths.js';
@@ -68,11 +75,15 @@ function shellQuote(value: string): string {
 export function generateLaunchAgentRunner(binaryPath: string, workDir: string, configPath: string, settings: Settings): string {
   const lines = ['#!/bin/sh'];
   if (settings.sysProxy.enable) {
-    const host = shellQuote(settings.sysProxy.host || '127.0.0.1');
-    const port = shellQuote(String(settings.mixedPort));
+    const host = settings.sysProxy.host || '127.0.0.1';
+    const hostQuoted = shellQuote(host);
+    const portQuoted = shellQuote(String(settings.mixedPort));
     const bypass = settings.sysProxy.bypass.length
       ? settings.sysProxy.bypass.map(shellQuote).join(' ')
       : "'Empty'";
+    const bypassJson = JSON.stringify(settings.sysProxy.bypass);
+    const tokenFile = shellQuote(join(DAEMON_SUPPORT_DIR, 'token'));
+    const socketFile = shellQuote(DAEMON_SOCKET_PATH);
     lines.push(
       'DEV=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk \'/interface:/{print $2; exit}\')',
       'SVC=""',
@@ -80,13 +91,20 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
       '  SVC=$(/usr/sbin/networksetup -listallhardwareports 2>/dev/null | /usr/bin/awk -v d="$DEV" \'/^Hardware Port:/{p=substr($0,16)} /^Device:/{if($2==d){print p; exit}}\')',
       'fi',
       'if [ -z "$SVC" ]; then SVC="Wi-Fi"; fi',
-      `/usr/sbin/networksetup -setwebproxy "$SVC" ${host} ${port} 2>/dev/null || true`,
-      '/usr/sbin/networksetup -setwebproxystate "$SVC" on 2>/dev/null || true',
-      `/usr/sbin/networksetup -setsecurewebproxy "$SVC" ${host} ${port} 2>/dev/null || true`,
-      '/usr/sbin/networksetup -setsecurewebproxystate "$SVC" on 2>/dev/null || true',
-      `/usr/sbin/networksetup -setsocksfirewallproxy "$SVC" ${host} ${port} 2>/dev/null || true`,
-      '/usr/sbin/networksetup -setsocksfirewallproxystate "$SVC" on 2>/dev/null || true',
-      `/usr/sbin/networksetup -setproxybypassdomains "$SVC" ${bypass} 2>/dev/null || true`
+      `if [ -S ${socketFile} ] && [ -r ${tokenFile} ]; then`,
+      `  TOKEN=$(/bin/cat ${tokenFile} | /usr/bin/tr -d '\\r\\n')`,
+      '  SVC_ESC=$(printf \'%s\' "$SVC" | /usr/bin/sed \'s/\\\\/\\\\\\\\/g; s/"/\\\\"/g\')',
+      `  PAYLOAD=$(printf '{"enable":true,"service":"%s","host":"%s","port":%d,"bypass":%s}' "$SVC_ESC" ${shellQuote(host)} ${settings.mixedPort} ${shellQuote(bypassJson)})`,
+      `  /usr/bin/curl -fsS --max-time 3 --unix-socket ${socketFile} -H "x-clash-daemon-token: $TOKEN" -H "content-type: application/json" -X POST http://localhost/sysproxy -d "$PAYLOAD" >/dev/null 2>&1 || true`,
+      'else',
+      `  /usr/sbin/networksetup -setwebproxy "$SVC" ${hostQuoted} ${portQuoted} 2>/dev/null || true`,
+      '  /usr/sbin/networksetup -setwebproxystate "$SVC" on 2>/dev/null || true',
+      `  /usr/sbin/networksetup -setsecurewebproxy "$SVC" ${hostQuoted} ${portQuoted} 2>/dev/null || true`,
+      '  /usr/sbin/networksetup -setsecurewebproxystate "$SVC" on 2>/dev/null || true',
+      `  /usr/sbin/networksetup -setsocksfirewallproxy "$SVC" ${hostQuoted} ${portQuoted} 2>/dev/null || true`,
+      '  /usr/sbin/networksetup -setsocksfirewallproxystate "$SVC" on 2>/dev/null || true',
+      `  /usr/sbin/networksetup -setproxybypassdomains "$SVC" ${bypass} 2>/dev/null || true`,
+      'fi'
     );
   }
   lines.push(`exec ${shellQuote(binaryPath)} -d ${shellQuote(workDir)} -f ${shellQuote(configPath)}`);
@@ -395,11 +413,12 @@ export class CoreManager {
 
   setSilentDaemon(enabled: boolean, settings: Settings): Promise<CoreStatus> {
     return this.serialize(async () => {
+      const next = { ...settings, silentDaemon: enabled };
       if (!enabled) {
-        await this.stopManaged(true);
+        if (!next.tun.enable) await this.stopManaged(true);
         rmSync(this.paths.launchAgentPlist, { force: true });
       }
-      return this.start({ ...settings, silentDaemon: enabled }, enabled ? 'launch_agent' : 'embedded');
+      return this.start(next, this.desiredMode(next));
     });
   }
 

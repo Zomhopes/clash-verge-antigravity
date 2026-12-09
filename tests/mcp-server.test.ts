@@ -160,7 +160,7 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect(tools.filter((tool) => visibility(tool)?.includes('model')).map((tool) => tool.name).sort())
     .toEqual(['clash_get_status', 'open_clash_verge']);
   const appTools = tools.filter((tool) => tool.name.startsWith('app_'));
-  const expectedAppTools = Object.values(TOOL_NAMES).filter((name) => /^app_(?:profiles|proxies|settings)_/.test(name)
+  const expectedAppTools = Object.values(TOOL_NAMES).filter((name) => /^app_(?:profiles|proxies|settings|service|updater|backup)_/.test(name)
     || name === TOOL_NAMES.APP_BOOTSTRAP || name === TOOL_NAMES.APP_CORE_CONTROL || name === TOOL_NAMES.APP_SYSPROXY_CONTROL);
   expect(appTools.map(({ name }) => name).sort()).toEqual(expectedAppTools.sort());
   for (const tool of appTools) expect(visibility(tool)).toEqual(['app']);

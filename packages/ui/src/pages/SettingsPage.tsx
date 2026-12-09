@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react';
 import type { Settings, SysProxyConfig } from '@clash-verge/shared';
 import { languageOptions, type PageProps } from '../App.js';
 import { Button, Card, Input, SectionHeader, SegmentedControl, Select, Switch, Textarea } from '../components/primitives.js';
+import { TunDnsSection } from '../components/TunDnsSection.js';
+import { UpdateBackupSection } from '../components/UpdateBackupSection.js';
 import { useI18n, type TranslationKey } from '../i18n/index.js';
 
 const coreFlags = [
@@ -125,6 +127,7 @@ export function SettingsPage(props: PageProps) {
   ]);
   return <div className="cv-stack">
     <SystemSettings key={JSON.stringify(settings.sysProxy)} {...props} />
+    <TunDnsSection {...props} save={save} />
     <Card style={{ minWidth: 0 }}>
       <SectionHeader title={t('settings.startup')} />
       <div className="cv-stack">
@@ -142,6 +145,7 @@ export function SettingsPage(props: PageProps) {
       </div>
     </Card>
     <CoreSettings key={coreKey} settings={settings} busy={busy} save={save} />
+    <UpdateBackupSection key={JSON.stringify(settings.webdav)} {...props} save={save} />
     <Card style={{ minWidth: 0 }}>
       <SectionHeader title={t('settings.interface')} />
       <div className="cv-stack">

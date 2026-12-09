@@ -1,7 +1,8 @@
 import type { App as McpApp } from '@modelcontextprotocol/ext-apps';
 import {
-  TOOL_NAMES as T, type BootstrapPayload, type CoreStatus, type ProfileItem, type ProxiesPayload,
-  type ProxyMode, type Settings, type SysProxyConfig, type SysProxyStatus, type ToolName
+  TOOL_NAMES as T, type BackupEntry, type BootstrapPayload, type CoreStatus, type DaemonServiceStatus,
+  type ProfileItem, type ProxiesPayload, type ProxyMode, type Settings, type SysProxyConfig,
+  type SysProxyStatus, type ToolName, type UpdateCheckResult, type WebDavConfig
 } from '@clash-verge/shared';
 
 export type ProfilePatch = Partial<Pick<ProfileItem, 'name' | 'url' | 'userAgent' | 'updateIntervalHours'
@@ -52,4 +53,22 @@ export class ClashVergeApi {
   updateProxyProvider(name: string) { return this.call<Ok>(T.APP_PROXIES_UPDATE_PROVIDER, { name }); }
   getSettings() { return this.call<Settings>(T.APP_SETTINGS_GET); }
   updateSettings(patch: Partial<Settings>) { return this.call<Settings>(T.APP_SETTINGS_UPDATE, { patch }); }
+  getServiceStatus() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_STATUS); }
+  installService() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_INSTALL); }
+  uninstallService() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_UNINSTALL); }
+  checkUpdates() { return this.call<UpdateCheckResult>(T.APP_UPDATER_CHECK); }
+  applyUpdate(target: 'mihomo' | 'geo' | 'all') {
+    return this.call<{ target: string; updated: string[]; mihomoVersion?: string; geoTag?: string; daemonNeedsReinstall?: boolean }>(
+      T.APP_UPDATER_APPLY, { target }
+    );
+  }
+  exportBackup() { return this.call<{ filename: string; content: string }>(T.APP_BACKUP_EXPORT); }
+  importBackup(content: string) {
+    return this.call<{ ok: boolean; profileCount: number; overrideCount: number }>(T.APP_BACKUP_IMPORT, { content });
+  }
+  webdavAction(args: { action: 'test' | 'list' | 'upload' | 'restore' | 'delete'; name?: string; config?: Partial<WebDavConfig> }) {
+    return this.call<{ ok?: boolean; entries?: BackupEntry[]; name?: string; sizeBytes?: number; profileCount?: number }>(
+      T.APP_BACKUP_WEBDAV, args
+    );
+  }
 }

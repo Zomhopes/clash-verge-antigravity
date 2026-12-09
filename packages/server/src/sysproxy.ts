@@ -6,6 +6,19 @@ export interface ExecCommandFn {
   (command: string, args: string[]): Promise<{ stdout: string }>;
 }
 
+export interface SysProxyDaemonPayload {
+  enable: boolean;
+  service: string;
+  previousService?: string | null;
+  host: string;
+  port: number;
+  bypass: string[];
+}
+
+export interface SysProxyDaemonDelegate {
+  applySysProxy(payload: SysProxyDaemonPayload): Promise<boolean>;
+}
+
 const exec = promisify(execFile);
 const proxyKinds = ['webproxy', 'securewebproxy', 'socksfirewallproxy'] as const;
 
@@ -54,7 +67,10 @@ export class SysProxyManager {
   private guard?: ReturnType<typeof setInterval>;
   private checking = false;
 
-  constructor(private readonly run: ExecCommandFn = (command, args) => exec(command, args, { timeout: 15000 })) {}
+  constructor(
+    private readonly run: ExecCommandFn = (command, args) => exec(command, args, { timeout: 15000 }),
+    private readonly daemon?: SysProxyDaemonDelegate
+  ) {}
 
   private async network(...args: string[]): Promise<string> {
     return (await this.run('networksetup', args)).stdout;
@@ -84,6 +100,20 @@ export class SysProxyManager {
     try {
       const { activeService } = await this.detect();
       const previous = this.previousService;
+      if (this.daemon && activeService) {
+        const handled = await this.daemon.applySysProxy({
+          enable: config.enable,
+          service: activeService,
+          previousService: previous !== activeService ? previous : null,
+          host: config.host,
+          port,
+          bypass: config.bypass
+        });
+        if (handled) {
+          this.previousService = config.enable ? activeService : null;
+          return this.getStatus(config, port);
+        }
+      }
       const commands: string[][] = [];
       for (const service of new Set([!config.enable ? activeService : null, previous !== activeService ? previous : null])) {
         if (!service) continue;
