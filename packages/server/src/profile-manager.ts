@@ -1,0 +1,229 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import type { CoreStatus, ProfileItem, SubscriptionUserInfo } from '@clash-verge/shared';
+import { applyRuntimeConfig, buildRuntimeConfigObject, parseConfigMapping } from './config-builder.js';
+import type { CoreManager } from './core-manager.js';
+import { MihomoApiClient } from './mihomo-api.js';
+import type { AppPaths } from './paths.js';
+import { PluginStore, writeFileAtomic } from './store.js';
+
+type RemoteInput = {
+  url: string; name?: string; userAgent?: string; updateIntervalHours?: number;
+  useProxyForUpdate?: boolean; allowInsecure?: boolean;
+};
+type MetadataPatch = Partial<Pick<ProfileItem, 'name' | 'url' | 'updateIntervalHours' | 'useProxyForUpdate'
+  | 'userAgent' | 'allowInsecure' | 'mergeOverrideId' | 'scriptOverrideId'>>;
+
+export function parseSubscriptionUserInfo(header: string | null): SubscriptionUserInfo | undefined {
+  if (!header) return undefined;
+  const values = new Map<string, number>();
+  for (const part of header.split(';')) {
+    const match = /^\s*(upload|download|total|expire)\s*=\s*(\d+)\s*$/i.exec(part);
+    if (match && Number.isSafeInteger(Number(match[2]))) values.set(match[1]!.toLowerCase(), Number(match[2]));
+  }
+  if (!values.size) return undefined;
+  return {
+    upload: values.get('upload') ?? 0, download: values.get('download') ?? 0, total: values.get('total') ?? 0,
+    ...(values.has('expire') ? { expire: values.get('expire') } : {})
+  };
+}
+
+function validateProfile(content: string): void {
+  if (/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(content)) {
+    throw new Error('Subscription returned HTML instead of Clash YAML');
+  }
+  parseConfigMapping(content, 'Clash profile');
+}
+
+function subscriptionFilename(value: string | null): string | undefined {
+  const encoded = /filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(value ?? '')?.[1]?.trim();
+  if (encoded) {
+    try { return decodeURIComponent(encoded); } catch { return encoded; }
+  }
+  return /filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(value ?? '')?.slice(1).find(Boolean)?.trim();
+}
+
+export class ProfileManager {
+  private readonly fetchFn: typeof fetch;
+  private pending = Promise.resolve();
+
+  constructor(
+    private readonly paths: AppPaths, private readonly store: PluginStore, private readonly coreManager: CoreManager,
+    options?: { fetchFn?: typeof fetch }
+  ) {
+    this.fetchFn = options?.fetchFn ?? fetch;
+  }
+
+  private serialize<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(action);
+    this.pending = result.then(() => {}, () => {});
+    return result;
+  }
+
+  list(): ReturnType<PluginStore['loadProfiles']> {
+    return this.store.loadProfiles();
+  }
+
+  private profile(id: string): ProfileItem {
+    const item = this.list().items.find((profile) => profile.id === id);
+    if (!item) throw new Error(`Unknown profile: ${id}`);
+    return item;
+  }
+
+  private file(item: ProfileItem): string {
+    return join(this.paths.profilesDir, basename(item.file));
+  }
+
+  private async fetchProfile(url: string, userAgent: string) {
+    const endpoint = new URL(url);
+    if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+      throw new Error('Subscription URL must use HTTP or HTTPS');
+    }
+    const response = await this.fetchFn(endpoint.href, {
+      headers: { 'User-Agent': userAgent || 'clash-verge/v2' }, signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error(`Subscription request failed with HTTP ${response.status}`);
+    if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/html') {
+      throw new Error('Subscription returned HTML instead of Clash YAML');
+    }
+    const content = await response.text();
+    validateProfile(content);
+    return {
+      content, name: subscriptionFilename(response.headers.get('content-disposition')) || endpoint.hostname,
+      homeUrl: response.headers.get('profile-web-page-url') ?? undefined,
+      userInfo: parseSubscriptionUserInfo(response.headers.get('subscription-userinfo'))
+    };
+  }
+
+  private async apply(content: string | null, profile: ProfileItem | null): Promise<CoreStatus> {
+    const settings = this.store.loadSettings();
+    const result = await applyRuntimeConfig(this.paths, this.coreManager, settings, content, profile);
+    if (!result.ok) throw new Error(result.validationOutput.trim() || result.error);
+    const core = await this.coreManager.reloadOrRestart(settings, false);
+    if (!core.running) throw new Error(core.lastError || 'Mihomo did not start');
+    const api = new MihomoApiClient(() => ({
+      host: settings.controllerHost, port: settings.controllerPort, secret: settings.controllerSecret
+    }));
+    await Promise.allSettled(Object.entries(settings.selectedNodes).map(([group, node]) => api.selectProxy(group, node)));
+    return core;
+  }
+
+  private async add(item: ProfileItem, content: string): Promise<ProfileItem> {
+    const activate = !this.list().activeProfileId;
+    if (activate) await this.apply(content, item);
+    writeFileAtomic(this.file(item), content);
+    const state = this.list();
+    this.store.saveProfiles({ activeProfileId: activate ? item.id : state.activeProfileId, items: [...state.items, item] });
+    return item;
+  }
+
+  importUrl(input: RemoteInput): Promise<ProfileItem> {
+    return this.serialize(async () => {
+      const id = randomUUID();
+      const userAgent = input.userAgent || 'clash-verge/v2';
+      const remote = await this.fetchProfile(input.url, userAgent);
+      return this.add({
+        id, type: 'remote', name: input.name || remote.name, url: input.url, file: `${id}.yaml`,
+        updatedAt: Date.now(), updateIntervalHours: input.updateIntervalHours ?? 0, userAgent,
+        useProxyForUpdate: input.useProxyForUpdate ?? false, allowInsecure: input.allowInsecure ?? false,
+        userInfo: remote.userInfo, homeUrl: remote.homeUrl
+      }, remote.content);
+    });
+  }
+
+  importLocal(input: { name: string; content: string }): Promise<ProfileItem> {
+    return this.serialize(async () => {
+      validateProfile(input.content);
+      const id = randomUUID();
+      return this.add({
+        id, type: 'local', name: input.name, file: `${id}.yaml`, updatedAt: Date.now(),
+        updateIntervalHours: 0, userAgent: '', useProxyForUpdate: false, allowInsecure: false
+      }, input.content);
+    });
+  }
+
+  update(id: string): Promise<ProfileItem> {
+    return this.serialize(async () => {
+      const item = this.profile(id);
+      if (item.type !== 'remote' || !item.url) throw new Error('Only remote profiles can be updated');
+      const remote = await this.fetchProfile(item.url, item.userAgent);
+      if (this.list().activeProfileId === id) await this.apply(remote.content, item);
+      writeFileAtomic(this.file(item), remote.content);
+      const next = { ...this.profile(id), updatedAt: Date.now(), userInfo: remote.userInfo, homeUrl: remote.homeUrl };
+      const state = this.list();
+      this.store.saveProfiles({ ...state, items: state.items.map((profile) => profile.id === id ? next : profile) });
+      return next;
+    });
+  }
+
+  async updateAll(): Promise<{ updated: string[]; failed: Array<{ id: string; error: string }> }> {
+    const updated: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    for (const item of this.list().items.filter((profile) => profile.type === 'remote')) {
+      try {
+        await this.update(item.id);
+        updated.push(item.id);
+      } catch (error) {
+        failed.push({ id: item.id, error: (error as Error).message });
+      }
+    }
+    return { updated, failed };
+  }
+
+  select(id: string): Promise<{ activeProfileId: string; core: CoreStatus }> {
+    return this.serialize(async () => {
+      const item = this.profile(id);
+      const core = await this.apply(readFileSync(this.file(item), 'utf8'), item);
+      this.store.saveProfiles({ ...this.list(), activeProfileId: id });
+      return { activeProfileId: id, core };
+    });
+  }
+
+  editMeta(id: string, patch: MetadataPatch): ProfileItem {
+    const next = { ...this.profile(id), ...patch };
+    const state = this.list();
+    this.store.saveProfiles({ ...state, items: state.items.map((profile) => profile.id === id ? next : profile) });
+    return next;
+  }
+
+  readFile(id: string): string {
+    return readFileSync(this.file(this.profile(id)), 'utf8');
+  }
+
+  saveFile(id: string, content: string): Promise<void> {
+    return this.serialize(async () => {
+      const item = this.profile(id);
+      validateProfile(content);
+      if (this.list().activeProfileId === id) await this.apply(content, item);
+      writeFileAtomic(this.file(item), content);
+    });
+  }
+
+  remove(id: string): Promise<void> {
+    return this.serialize(async () => {
+      const item = this.profile(id);
+      const active = this.list().activeProfileId === id;
+      let replacement: ProfileItem | undefined;
+      if (active) {
+        replacement = this.list().items.find((profile) => profile.id !== id);
+        await this.apply(replacement ? this.readFile(replacement.id) : null, replacement ?? null);
+      }
+      const state = this.list();
+      this.store.saveProfiles({
+        activeProfileId: active ? replacement?.id ?? null : state.activeProfileId,
+        items: state.items.filter((profile) => profile.id !== id)
+      });
+      rmSync(this.file(item), { force: true });
+    });
+  }
+
+  async getRuntimePreview(id?: string): Promise<string> {
+    if (!id && existsSync(this.paths.runtimeConfigFile)) return readFileSync(this.paths.runtimeConfigFile, 'utf8');
+    const profileId = id ?? this.list().activeProfileId;
+    const profile = profileId ? this.profile(profileId) : null;
+    return (await buildRuntimeConfigObject(
+      profile ? this.readFile(profile.id) : null, this.store.loadSettings(), profile
+    )).yamlText;
+  }
+}
