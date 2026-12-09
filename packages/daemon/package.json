@@ -1,0 +1,13 @@
+{
+  "name": "@clash-verge/daemon",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/daemon.mjs"
+  },
+  "dependencies": {
+    "@clash-verge/shared": "workspace:*"
+  }
+}

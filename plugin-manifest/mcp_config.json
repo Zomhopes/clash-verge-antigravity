@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "proxy": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/server.mjs",
+        "--plugin-root=${PLUGIN_ROOT}",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "env": {
+        "NODE_USE_ENV_PROXY": "0"
+      }
+    }
+  }
+}

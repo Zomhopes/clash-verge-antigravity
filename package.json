@@ -1,0 +1,23 @@
+{
+  "name": "clash-verge-antigravity",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare:assets": "node scripts/prepare-assets.mjs",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "build:shared": "pnpm --filter @clash-verge/shared build",
+    "build:server": "pnpm --filter @clash-verge/server build",
+    "build:daemon": "pnpm --filter @clash-verge/daemon build",
+    "build:ui": "pnpm --filter @clash-verge/ui build",
+    "build": "pnpm build:shared && pnpm build:server && pnpm build:ui",
+    "install:plugin": "node scripts/install-plugin.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
