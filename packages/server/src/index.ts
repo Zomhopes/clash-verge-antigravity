@@ -38,8 +38,9 @@ const remoteOptions = z.object({
 const profilePatch = remoteOptions.extend({
   url: z.url().optional(), mergeOverrideId: text.optional(), scriptOverrideId: text.optional()
 });
+const optionalPort = port.nullable();
 const settingsPatch = z.object({
-  language: z.enum(['auto', 'zh-CN', 'en-US']), mode, mixedPort: port.min(1), httpPort: port, socksPort: port,
+  language: z.enum(['auto', 'zh-CN', 'en-US']), mode, mixedPort: port.min(1), httpPort: optionalPort, socksPort: optionalPort,
   controllerHost: name, controllerPort: port.min(1), controllerSecret: text,
   allowLan: flag, ipv6: flag, unifiedDelay: flag, tcpConcurrent: flag, geodataMode: flag,
   findProcessMode: z.enum(['strict', 'always', 'off']), logLevel: z.enum(['debug', 'info', 'warning', 'error', 'silent']),
@@ -237,13 +238,18 @@ export function createClashVergeServer(options?: {
     const { patch, ...direct } = args;
     const updates = patch ?? direct;
     const previous = store.loadSettings();
+    const cleaned: Partial<Settings> = {
+      ...updates,
+      ...(updates.httpPort === null || updates.httpPort === 0 ? { httpPort: undefined } : {}),
+      ...(updates.socksPort === null || updates.socksPort === 0 ? { socksPort: undefined } : {})
+    } as Partial<Settings>;
     return applySettings({
-      ...previous, ...updates,
-      sysProxy: { ...previous.sysProxy, ...updates.sysProxy },
-      tun: { ...previous.tun, ...updates.tun },
-      dns: { ...previous.dns, ...updates.dns },
-      webdav: { ...previous.webdav, ...updates.webdav },
-      selectedNodes: { ...previous.selectedNodes, ...updates.selectedNodes }
+      ...previous, ...cleaned,
+      sysProxy: { ...previous.sysProxy, ...cleaned.sysProxy },
+      tun: { ...previous.tun, ...cleaned.tun },
+      dns: { ...previous.dns, ...cleaned.dns },
+      webdav: { ...previous.webdav, ...cleaned.webdav },
+      selectedNodes: { ...previous.selectedNodes, ...cleaned.selectedNodes }
     }, previous);
   });
 
@@ -284,7 +290,7 @@ export function createClashVergeServer(options?: {
       const status = await core.ensureRunning(settings);
       if (status.lastError) reportError(status.lastError);
       if (!disposed && status.running && settings.sysProxy.enable) {
-        await sysProxy.apply(settings.sysProxy, settings.mixedPort);
+        await sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false });
       }
       if (!disposed) sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
     }).catch(reportError);

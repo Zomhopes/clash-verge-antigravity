@@ -9,7 +9,7 @@ import { TrafficUsage } from './HomePage.js';
 const ellipsis = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } as const;
 const nodeKey = (group: string, node: string) => JSON.stringify([group, node]);
 
-export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
+export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: PageProps) {
   const { t, locale } = useI18n();
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<'default' | 'latency' | 'name'>('default');
@@ -18,6 +18,9 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [delays, setDelays] = useState<Record<string, number>>({});
   const [testing, setTesting] = useState<string>();
+  const [testingNode, setTestingNode] = useState<string>();
+  const [selecting, setSelecting] = useState<string>();
+  const [updatingProvider, setUpdatingProvider] = useState<string>();
   const [target, setTarget] = useState<string>();
   const nodeElements = useRef(new Map<string, HTMLElement>());
   const payload = bootstrap.proxies;
@@ -50,29 +53,57 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
       return next;
     });
   }
+  async function selectNode(group: string, name: string) {
+    const key = nodeKey(group, name);
+    if (selecting) return;
+    setSelecting(key);
+    try {
+      await api.selectProxy(group, name);
+      await refreshProxies();
+    } catch (error) {
+      notify('danger', t('app.error', { detail: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setSelecting(undefined);
+    }
+  }
   async function testGroup(group: string, nodes: string[]) {
+    if (testing) return;
     setTesting(group);
     try {
-      await run(async () => {
-        const result = await api.testProxyGroup(group);
-        const values = Object.fromEntries(nodes.map((name) => [nodeKey(group, name), result.delays[name] ?? 0]));
-        setDelays((previous) => ({ ...previous, ...values }));
-      }, false);
+      const result = await api.testProxyGroup(group);
+      const values = Object.fromEntries(nodes.map((name) => [nodeKey(group, name), result.delays[name] ?? 0]));
+      setDelays((previous) => ({ ...previous, ...values }));
+    } catch (error) {
+      notify('danger', t('app.error', { detail: error instanceof Error ? error.message : String(error) }));
     } finally {
       setTesting(undefined);
     }
   }
   async function testNode(group: string, name: string) {
     const key = nodeKey(group, name);
-    await run(async () => {
-      try {
-        const { delay } = await api.testProxyNode(name);
-        setDelays((previous) => ({ ...previous, [key]: delay }));
-      } catch (error) {
-        setDelays((previous) => ({ ...previous, [key]: 0 }));
-        throw error;
-      }
-    }, false);
+    if (testingNode === key) return;
+    setTestingNode(key);
+    try {
+      const { delay } = await api.testProxyNode(name);
+      setDelays((previous) => ({ ...previous, [key]: delay }));
+    } catch (error) {
+      setDelays((previous) => ({ ...previous, [key]: 0 }));
+      notify('danger', t('app.error', { detail: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setTestingNode(undefined);
+    }
+  }
+  async function refreshProvider(name: string) {
+    if (updatingProvider) return;
+    setUpdatingProvider(name);
+    try {
+      await api.updateProxyProvider(name);
+      await refreshProxies();
+    } catch (error) {
+      notify('danger', t('app.error', { detail: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setUpdatingProvider(undefined);
+    }
   }
 
   const query = search.trim().toLocaleLowerCase(locale);
@@ -141,7 +172,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
               setOpen(group.name, true);
               setTarget(nodeKey(group.name, group.now));
             }}><Crosshair size={14} aria-hidden />{t('proxies.locate')}</Button>
-            <Button size="sm" disabled={busy} onClick={() => void testGroup(group.name, group.all)}>
+            <Button size="sm" disabled={busy || !!testing} onClick={() => void testGroup(group.name, group.all)}>
               {testing === group.name ? <LoaderCircle size={14} aria-hidden>
                 <animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite" />
               </LoaderCircle> : <Gauge size={14} aria-hidden />}
@@ -158,9 +189,9 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
             const delay = delayFor(group.name, name);
             const active = group.now === name;
             const tone = delay === undefined ? 'neutral' : delay <= 0 || delay > 600 ? 'danger' : delay < 200 ? 'success' : 'warning';
-            const select = () => { if (selectable && !busy && !active) void run(() => api.selectProxy(group.name, name)); };
+            const select = () => { if (selectable && !selecting && !active) void selectNode(group.name, name); };
             return <Card compact key={key} style={{
-              minWidth: 0, cursor: selectable && !active && !busy ? 'pointer' : undefined,
+              minWidth: 0, cursor: selectable && !active && !selecting ? 'pointer' : undefined,
               borderColor: active ? 'var(--cv-border-info)' : undefined, background: active ? 'var(--cv-bg-info)' : 'var(--cv-bg)'
             }}>
               <div className="cv-stack" style={{ gap: 'var(--cv-space-2)' }} onClick={select}>
@@ -168,7 +199,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
                   if (element) nodeElements.current.set(key, element);
                   else nodeElements.current.delete(key);
                 }} style={{ minWidth: 0 }}>
-                  <Button variant="ghost" size="sm" title={name} aria-pressed={active} aria-disabled={busy || active}
+                  <Button variant="ghost" size="sm" title={name} aria-pressed={active} aria-disabled={!!selecting || active}
                     style={{ justifyContent: 'flex-start', padding: 0, minWidth: 0, maxWidth: '100%' }}>
                     <span style={ellipsis}>{name}</span>
                   </Button>
@@ -179,7 +210,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
                 <div className="cv-row">
                   {node?.type && <Badge>{node.type}</Badge>}
                   {node?.udp && <Badge>{t('proxies.udp')}</Badge>}
-                  <Button size="sm" variant="ghost" disabled={busy} style={{ padding: 0 }} aria-label={t('proxies.nodeTest', { name })}
+                  <Button size="sm" variant="ghost" disabled={testingNode === key} style={{ padding: 0 }} aria-label={t('proxies.nodeTest', { name })}
                     onClick={(event) => { event.stopPropagation(); void testNode(group.name, name); }}>
                     <Badge tone={tone}>{delay === undefined ? t('proxies.untested') : delay <= 0 ? t('proxies.timeout') : t('proxies.delay', { delay })}</Badge>
                   </Button>
@@ -199,7 +230,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, run }: PageProps) {
             <div className="cv-row"><Badge>{t('proxies.count', { count: provider.proxies.length })}</Badge><Badge>{provider.vehicleType}</Badge></div>
             {provider.updatedAt && <div className="cv-muted">{t('profiles.updated', { date: new Date(provider.updatedAt).toLocaleString(locale) })}</div>}
             {provider.subscriptionInfo && <TrafficUsage info={provider.subscriptionInfo} />}
-            <div><Button size="sm" disabled={busy} onClick={() => void run(() => api.updateProxyProvider(name))}>{t('proxies.updateProvider')}</Button></div>
+            <div><Button size="sm" disabled={updatingProvider === name} onClick={() => void refreshProvider(name)}>{t('proxies.updateProvider')}</Button></div>
           </div>
         </Card>)}
       </div>

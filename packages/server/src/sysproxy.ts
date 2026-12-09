@@ -33,15 +33,40 @@ export function buildTerminalProxyCommand(host: string, port: number): string {
   return `export https_proxy=http://${host}:${port} http_proxy=http://${host}:${port} all_proxy=socks5://${host}:${port}`;
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function formatExecError(error: unknown): string {
+  const err = error as Error & { stderr?: string; stdout?: string; code?: number | string };
+  const detail = (err.stderr || err.stdout || '').trim();
+  return detail || err.message || String(error);
+}
+
+function isPrivilegeError(error: unknown): boolean {
+  const err = error as Error & { stderr?: string; code?: number | string };
+  const text = `${err.stderr ?? ''} ${err.message ?? ''}`;
+  return err.code === 14 || /requires admin privileges|authorization|operation not permitted|permission denied/i.test(text);
+}
+
 export class SysProxyManager {
   private previousService: string | null = null;
   private guard?: ReturnType<typeof setInterval>;
   private checking = false;
 
-  constructor(private readonly run: ExecCommandFn = (command, args) => exec(command, args, { timeout: 5000 })) {}
+  constructor(private readonly run: ExecCommandFn = (command, args) => exec(command, args, { timeout: 15000 })) {}
 
   private async network(...args: string[]): Promise<string> {
     return (await this.run('networksetup', args)).stdout;
+  }
+
+  private async runElevatedNetworkCommands(commandList: string[][]): Promise<void> {
+    if (!commandList.length) return;
+    const script = commandList
+      .map((args) => ['/usr/sbin/networksetup', ...args].map(shellQuote).join(' '))
+      .join(' && ');
+    const appleScript = `do shell script ${JSON.stringify(script)} with administrator privileges`;
+    await this.run('osascript', ['-e', appleScript]);
   }
 
   private async detect() {
@@ -54,26 +79,37 @@ export class SysProxyManager {
     return { allServices, activeService: resolveActiveService(route, hardware, allServices) };
   }
 
-  async apply(config: SysProxyConfig, port: number): Promise<SysProxyStatus> {
+  async apply(config: SysProxyConfig, port: number, options?: { allowElevation?: boolean }): Promise<SysProxyStatus> {
+    const allowElevation = options?.allowElevation ?? true;
     try {
       const { activeService } = await this.detect();
       const previous = this.previousService;
+      const commands: string[][] = [];
       for (const service of new Set([!config.enable ? activeService : null, previous !== activeService ? previous : null])) {
         if (!service) continue;
-        for (const kind of proxyKinds) await this.network(`-set${kind}state`, service, 'off');
+        for (const kind of proxyKinds) commands.push([`-set${kind}state`, service, 'off']);
         if (service === previous) this.previousService = null;
       }
       if (config.enable && activeService) {
         this.previousService = activeService;
         for (const kind of proxyKinds) {
-          await this.network(`-set${kind}`, activeService, config.host, String(port));
-          await this.network(`-set${kind}state`, activeService, 'on');
+          commands.push([`-set${kind}`, activeService, config.host, String(port)]);
+          commands.push([`-set${kind}state`, activeService, 'on']);
         }
-        await this.network('-setproxybypassdomains', activeService, ...(config.bypass.length ? config.bypass : ['Empty']));
+        commands.push(['-setproxybypassdomains', activeService, ...(config.bypass.length ? config.bypass : ['Empty'])]);
+      }
+      try {
+        for (const args of commands) await this.network(...args);
+      } catch (error) {
+        if (allowElevation && process.platform === 'darwin' && isPrivilegeError(error)) {
+          await this.runElevatedNetworkCommands(commands);
+        } else {
+          throw error;
+        }
       }
       return this.getStatus(config, port);
     } catch (error) {
-      return { ...this.emptyStatus(config, port), error: String(error) };
+      return { ...this.emptyStatus(config, port), error: formatExecError(error) };
     }
   }
 
@@ -118,7 +154,7 @@ export class SysProxyManager {
         const status = await this.getStatus(config, port);
         if (this.guard === timer && status.activeService && !status.error
           && (!status.enabled || status.host !== config.host || status.port !== port)) {
-          await this.apply(config, port);
+          await this.apply(config, port, { allowElevation: false });
         }
       } finally {
         this.checking = false;

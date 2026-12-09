@@ -19,6 +19,7 @@ export interface PageProps {
   api: ClashVergeApi;
   busy: boolean;
   refresh: () => Promise<void>;
+  refreshProxies: () => Promise<void>;
   notify: Notify;
   run: (action: () => Promise<unknown>, reload?: boolean) => Promise<boolean>;
 }
@@ -29,8 +30,8 @@ export const languageOptions: Array<{ value: UiLanguage; key: TranslationKey }> 
 ];
 const modes: ProxyMode[] = ['rule', 'global', 'direct'];
 
-function Shell({ api, bootstrap, refresh }: {
-  api: ClashVergeApi; bootstrap: BootstrapPayload | null; refresh: () => Promise<void>;
+function Shell({ api, bootstrap, refresh, refreshProxies }: {
+  api: ClashVergeApi; bootstrap: BootstrapPayload | null; refresh: () => Promise<void>; refreshProxies: () => Promise<void>;
 }) {
   const { t } = useI18n();
   const [page, setPage] = useState<Page>('home');
@@ -68,7 +69,7 @@ function Shell({ api, bootstrap, refresh }: {
     </Button>
   ));
   const core = bootstrap?.core;
-  const props = bootstrap && { api, bootstrap, refresh, notify, run, busy };
+  const props = bootstrap && { api, bootstrap, refresh, refreshProxies, notify, run, busy };
   return (
     <div className="cv-shell">
       <aside className="cv-sidebar">
@@ -128,7 +129,11 @@ export function AppRoot({ mcpApp, hostLocale }: { mcpApp: McpApp; hostLocale?: s
   const api = useMemo(() => new ClashVergeApi(mcpApp), [mcpApp]);
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const refresh = useCallback(async () => { setBootstrap(await api.bootstrap()); }, [api]);
+  const refreshProxies = useCallback(async () => {
+    const proxies = await api.getProxies();
+    setBootstrap((prev) => (prev ? { ...prev, proxies } : prev));
+  }, [api]);
   return <I18nProvider preference={bootstrap?.settings.language ?? 'auto'} hostLocale={hostLocale}>
-    <Shell api={api} bootstrap={bootstrap} refresh={refresh} />
+    <Shell api={api} bootstrap={bootstrap} refresh={refresh} refreshProxies={refreshProxies} />
   </I18nProvider>;
 }

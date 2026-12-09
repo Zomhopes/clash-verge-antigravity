@@ -67,12 +67,14 @@ function CoreSettings({ settings, busy, save }: { settings: Settings; busy: bool
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const field = (key: string) => String(fields.get(key) ?? '').trim();
-    const optionalPort = (key: string) => {
+    const optionalPort = (key: string): number | null => {
       const raw = field(key);
-      return raw ? Number(raw) : undefined;
+      return raw ? Number(raw) : null;
     };
     void save({
-      ...flags, mixedPort: Number(field('mixedPort')), httpPort: optionalPort('httpPort'), socksPort: optionalPort('socksPort'),
+      ...flags, mixedPort: Number(field('mixedPort')),
+      httpPort: optionalPort('httpPort') as unknown as number | undefined,
+      socksPort: optionalPort('socksPort') as unknown as number | undefined,
       findProcessMode: field('findProcessMode') as Settings['findProcessMode'], logLevel: field('logLevel') as Settings['logLevel'],
       controllerHost: field('controllerHost'), controllerPort: Number(field('controllerPort')),
       defaultLatencyTestUrl: field('defaultLatencyTestUrl'), defaultLatencyTimeoutMs: Number(field('defaultLatencyTimeoutMs'))

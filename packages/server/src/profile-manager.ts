@@ -78,8 +78,50 @@ export class ProfileManager {
     return join(this.paths.profilesDir, basename(item.file));
   }
 
+  private fetchDirectNode(
+    targetUrl: URL, userAgent: string, allowInsecure: boolean, redirectsLeft = 5
+  ): Promise<{ status: number; headers: Headers; body: string }> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Subscription request timed out')), 15000);
+      const finish = (err: Error | null, res?: { status: number; headers: Headers; body: string }) => {
+        clearTimeout(timeout);
+        if (err) reject(err);
+        else resolve(res!);
+      };
+      const reqFn = targetUrl.protocol === 'https:' ? httpsRequest : httpRequest;
+      const req = reqFn(targetUrl, {
+        method: 'GET',
+        headers: { 'User-Agent': userAgent, Connection: 'close' },
+        ...(targetUrl.protocol === 'https:' ? { rejectUnauthorized: !allowInsecure } : {})
+      }, (res) => {
+        const status = res.statusCode ?? 0;
+        const location = res.headers.location;
+        if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
+          res.resume();
+          clearTimeout(timeout);
+          this.fetchDirectNode(new URL(location, targetUrl), userAgent, allowInsecure, redirectsLeft - 1)
+            .then(resolve, reject);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === 'string') headers.set(k, v);
+            else if (Array.isArray(v)) headers.set(k, v.join(', '));
+          }
+          finish(null, { status, headers, body: Buffer.concat(chunks).toString('utf8') });
+        });
+        res.on('error', (e) => finish(e));
+      });
+      req.on('error', (e) => finish(e));
+      req.end();
+    });
+  }
+
   private fetchViaLocalProxy(
-    targetUrl: URL, proxyPort: number, userAgent: string, allowInsecure: boolean
+    targetUrl: URL, proxyPort: number, userAgent: string, allowInsecure: boolean, redirectsLeft = 5
   ): Promise<{ status: number; headers: Headers; body: string }> {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Subscription proxy request timed out')), 15000);
@@ -89,6 +131,15 @@ export class ProfileManager {
         else resolve(res!);
       };
       const collect = (res: import('node:http').IncomingMessage) => {
+        const status = res.statusCode ?? 0;
+        const location = res.headers.location;
+        if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
+          res.resume();
+          clearTimeout(timeout);
+          this.fetchViaLocalProxy(new URL(location, targetUrl), proxyPort, userAgent, allowInsecure, redirectsLeft - 1)
+            .then(resolve, reject);
+          return;
+        }
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
         res.on('end', () => {
@@ -97,7 +148,7 @@ export class ProfileManager {
             if (typeof v === 'string') headers.set(k, v);
             else if (Array.isArray(v)) headers.set(k, v.join(', '));
           }
-          finish(null, { status: res.statusCode ?? 0, headers, body: Buffer.concat(chunks).toString('utf8') });
+          finish(null, { status, headers, body: Buffer.concat(chunks).toString('utf8') });
         });
         res.on('error', (e) => finish(e));
       };
@@ -152,6 +203,11 @@ export class ProfileManager {
       status = proxied.status;
       headers = proxied.headers;
       content = proxied.body;
+    } else if (allowInsecure && this.fetchFn === fetch) {
+      const direct = await this.fetchDirectNode(endpoint, ua, true);
+      status = direct.status;
+      headers = direct.headers;
+      content = direct.body;
     } else {
       const response = await this.fetchFn(endpoint.href, {
         headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(15000)

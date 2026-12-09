@@ -23,7 +23,7 @@ function fixtures() {
 }
 
 function smokeSettings() {
-  return { ...createDefaultSettings('isolated-smoke-secret'), silentDaemon: false, mixedPort: 17897, controllerPort: 19097 };
+  return { ...createDefaultSettings('isolated-smoke-secret'), silentDaemon: false, mixedPort: 27897, controllerPort: 29097 };
 }
 
 afterEach(async () => {
@@ -241,6 +241,41 @@ describe('system proxy', () => {
       externalProxy: '127.0.0.1:7900'
     });
   });
+
+  it('batches commands into a single osascript elevation on macOS privilege error and skips prompt when allowElevation is false', async () => {
+    let elevated = false;
+    const run = vi.fn<ExecCommandFn>(async (command, args) => {
+      if (command === 'route') return { stdout: '   interface: en0\n' };
+      if (command === 'osascript') {
+        elevated = true;
+        expect(args[1]).toContain('with administrator privileges');
+        expect(args[1]).toContain('-setwebproxy');
+        expect(args[1]).toContain('-setsocksfirewallproxy');
+        return { stdout: '' };
+      }
+      if (args[0] === '-listallhardwareports') return { stdout: hardware };
+      if (args[0] === '-listallnetworkservices') return { stdout: services };
+      if (args[0] === '-getwebproxy') {
+        return { stdout: `Enabled: ${elevated ? 'Yes' : 'No'}\nServer: 127.0.0.1\nPort: 17897\n` };
+      }
+      if (args[0] === '-getproxybypassdomains') return { stdout: 'localhost\n' };
+      const err = Object.assign(new Error('Command failed'), {
+        code: 14, stderr: '** Error: Command requires admin privileges.\n'
+      });
+      throw err;
+    });
+    const manager = new SysProxyManager(run);
+    const config = { ...createDefaultSettings('').sysProxy, enable: true, bypass: ['localhost'] };
+
+    const denied = await manager.apply(config, 17897, { allowElevation: false });
+    expect(denied.error).toContain('Command requires admin privileges');
+    expect(run).not.toHaveBeenCalledWith('osascript', expect.anything());
+
+    const ok = await manager.apply(config, 17897, { allowElevation: true });
+    expect(ok.error).toBeUndefined();
+    expect(ok.enabled).toBe(true);
+    expect(run.mock.calls.filter(([cmd]) => cmd === 'osascript')).toHaveLength(1);
+  });
 });
 
 describe('LaunchAgent', () => {
@@ -305,12 +340,12 @@ it('runs real Mihomo offline, adopts it, patches its mode and validates both YAM
   managers.push(manager);
   const status = await manager.ensureRunning(settings);
   if (status.pid) children.add(status.pid);
-  expect(status).toMatchObject({ running: true, hostingMode: 'embedded', geoReady: true, mixedPort: 17897 });
+  expect(status).toMatchObject({ running: true, hostingMode: 'embedded', geoReady: true, mixedPort: 27897 });
   expect(new PluginStore(paths).readLock()?.pid).toBe(status.pid);
   expect((await manager.ensureRunning(settings)).pid).toBe(status.pid);
   const reconnect = new CoreManager(paths, { launchctl: unavailableAgent });
   expect((await reconnect.ensureRunning(settings)).pid).toBe(status.pid);
-  const api = new MihomoApiClient(() => ({ host: '127.0.0.1', port: 19097, secret: settings.controllerSecret }));
+  const api = new MihomoApiClient(() => ({ host: '127.0.0.1', port: 29097, secret: settings.controllerSecret }));
   expect((await api.getVersion()).version).toContain('1.19');
   await api.patchConfigs({ mode: 'global' });
   expect((await api.getConfigs()).mode).toBe('global');
