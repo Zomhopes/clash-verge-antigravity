@@ -303,6 +303,18 @@ textarea {
   font-size: 11.5px;
 }
 
+@keyframes cv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cv-spin {
+  animation: cv-spin 0.9s linear infinite;
+  transform-origin: center;
+  flex-shrink: 0;
+}
+
 .cv-badge {
   display: inline-flex;
   align-items: center;

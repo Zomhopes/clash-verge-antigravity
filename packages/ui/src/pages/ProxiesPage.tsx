@@ -173,9 +173,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
               setTarget(nodeKey(group.name, group.now));
             }}><Crosshair size={14} aria-hidden />{t('proxies.locate')}</Button>
             <Button size="sm" disabled={busy || !!testing} onClick={() => void testGroup(group.name, group.all)}>
-              {testing === group.name ? <LoaderCircle size={14} aria-hidden>
-                <animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite" />
-              </LoaderCircle> : <Gauge size={14} aria-hidden />}
+              {testing === group.name ? <LoaderCircle size={14} className="cv-spin" aria-hidden /> : <Gauge size={14} aria-hidden />}
               {t(testing === group.name ? 'proxies.testing' : 'proxies.testGroup')}
             </Button>
           </div>
