@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { SysProxyConfig, SysProxyStatus } from '@clash-verge/shared';
+import type { SysProxyConfig, SysProxyStatus } from '@clashtool/shared';
 
 export interface ExecCommandFn {
   (command: string, args: string[]): Promise<{ stdout: string }>;

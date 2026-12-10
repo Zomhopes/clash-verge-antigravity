@@ -1,5 +1,5 @@
 {
-  "name": "clash-verge-antigravity",
+  "name": "clashtool",
   "version": "1.0.0",
   "description": "Built-in Mihomo (Clash.Meta) proxy manager plugin for Antigravity.",
   "private": true,
@@ -21,10 +21,10 @@
     "prepare:assets": "node scripts/prepare-assets.mjs",
     "typecheck": "pnpm build:shared && pnpm -r typecheck",
     "test": "vitest run",
-    "build:shared": "pnpm --filter @clash-verge/shared build",
-    "build:server": "pnpm --filter @clash-verge/server build",
-    "build:daemon": "pnpm --filter @clash-verge/daemon build",
-    "build:ui": "pnpm --filter @clash-verge/ui build",
+    "build:shared": "pnpm --filter @clashtool/shared build",
+    "build:server": "pnpm --filter @clashtool/server build",
+    "build:daemon": "pnpm --filter @clashtool/daemon build",
+    "build:ui": "pnpm --filter @clashtool/ui build",
     "build": "pnpm build:shared && pnpm build:daemon && pnpm build:server && pnpm build:ui",
     "install:plugin": "node scripts/install-plugin.mjs",
     "package:plugin": "node scripts/package-plugin.mjs"

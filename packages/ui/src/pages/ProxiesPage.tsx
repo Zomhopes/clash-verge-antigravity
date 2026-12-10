@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crosshair, Gauge, LoaderCircle } from 'lucide-react';
-import type { ProxyNode } from '@clash-verge/shared';
+import type { ProxyNode } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import { Badge, Button, Card, EmptyState, Input, SectionHeader, Select, Switch } from '../components/primitives.js';
 import { useI18n } from '../i18n/index.js';
@@ -125,9 +125,9 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
     return { group, nodes, visible: groupMatches || nodes.length > 0 };
   }).filter(({ visible }) => visible);
   const providers = Object.entries(payload.providers);
-  return <div className="cv-stack">
-    {!!payload.groups.length && <div className="cv-stack">
-      <div className="cv-row">
+  return <div className="ct-stack">
+    {!!payload.groups.length && <div className="ct-stack">
+      <div className="ct-row">
         <Input aria-label={t('proxies.search')} placeholder={t('proxies.searchPlaceholder')} value={search}
           style={{ flex: '1 1 190px', minWidth: 0 }} onChange={(event) => setSearch(event.currentTarget.value)} />
         <Select aria-label={t('proxies.sort')} value={sort} style={{ width: 'auto', maxWidth: '100%' }}
@@ -135,12 +135,12 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
           {(['default', 'latency', 'name'] as const).map((value) => <option key={value} value={value}>{t(`proxies.${value}`)}</option>)}
         </Select>
       </div>
-      <div className="cv-row-between">
-        <div className="cv-row">
-          <div className="cv-row"><Switch ariaLabel={t('proxies.available')} checked={availableOnly} onChange={setAvailableOnly} />{t('proxies.available')}</div>
-          <div className="cv-row"><Switch ariaLabel={t('proxies.grid')} checked={grid} onChange={setGrid} />{t('proxies.grid')}</div>
+      <div className="ct-row-between">
+        <div className="ct-row">
+          <div className="ct-row"><Switch ariaLabel={t('proxies.available')} checked={availableOnly} onChange={setAvailableOnly} />{t('proxies.available')}</div>
+          <div className="ct-row"><Switch ariaLabel={t('proxies.grid')} checked={grid} onChange={setGrid} />{t('proxies.grid')}</div>
         </div>
-        <div className="cv-row">
+        <div className="ct-row">
           <Button size="sm" onClick={() => setCollapsed(new Set())}>{t('proxies.expand')}</Button>
           <Button size="sm" onClick={() => setCollapsed(new Set(payload.groups.map(({ name }) => name)))}>{t('proxies.collapse')}</Button>
         </div>
@@ -151,8 +151,8 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
       const open = !collapsed.has(group.name);
       const selectable = new Set(['selector', 'urltest', 'fallback']).has(group.type.toLowerCase().replace(/[-_]/g, ''));
       return <Card key={group.name} style={{ minWidth: 0 }}>
-        <div className="cv-row-between">
-          <div className="cv-row" style={{ minWidth: 0, flex: '1 1 180px' }}>
+        <div className="ct-row-between">
+          <div className="ct-row" style={{ minWidth: 0, flex: '1 1 180px' }}>
             <Button variant="ghost" aria-expanded={open} title={group.name} style={{ minWidth: 0, maxWidth: '100%' }}
               onClick={() => setOpen(group.name, !open)}>
               {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
@@ -161,7 +161,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
             <Badge>{group.type}</Badge>
             {group.now && <span style={ellipsis} title={group.now}><Badge tone="info">{t('proxies.current', { name: group.now })}</Badge></span>}
           </div>
-          <div className="cv-row">
+          <div className="ct-row">
             <Button size="sm" disabled={!group.now} onClick={() => {
               if (!group.all.includes(group.now)) {
                 notify('info', t('proxies.noCurrent'));
@@ -173,13 +173,13 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
               setTarget(nodeKey(group.name, group.now));
             }}><Crosshair size={14} aria-hidden />{t('proxies.locate')}</Button>
             <Button size="sm" disabled={busy || !!testing} onClick={() => void testGroup(group.name, group.all)}>
-              {testing === group.name ? <LoaderCircle size={14} className="cv-spin" aria-hidden /> : <Gauge size={14} aria-hidden />}
+              {testing === group.name ? <LoaderCircle size={14} className="ct-spin" aria-hidden /> : <Gauge size={14} aria-hidden />}
               {t(testing === group.name ? 'proxies.testing' : 'proxies.testGroup')}
             </Button>
           </div>
         </div>
-        {open && (nodes.length ? <div className="cv-grid-3" style={{
-          marginTop: 'var(--cv-space-3)', gridTemplateColumns: grid ? 'repeat(auto-fill,minmax(min(100%,190px),1fr))' : 'minmax(0,1fr)'
+        {open && (nodes.length ? <div className="ct-grid-3" style={{
+          marginTop: 'var(--ct-space-3)', gridTemplateColumns: grid ? 'repeat(auto-fill,minmax(min(100%,190px),1fr))' : 'minmax(0,1fr)'
         }}>
           {nodes.map((name) => {
             const key = nodeKey(group.name, name);
@@ -190,9 +190,9 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
             const select = () => { if (selectable && !selecting && !active) void selectNode(group.name, name); };
             return <Card compact key={key} style={{
               minWidth: 0, cursor: selectable && !active && !selecting ? 'pointer' : undefined,
-              borderColor: active ? 'var(--cv-border-info)' : undefined, background: active ? 'var(--cv-bg-info)' : 'var(--cv-bg)'
+              borderColor: active ? 'var(--ct-border-info)' : undefined, background: active ? 'var(--ct-bg-info)' : 'var(--ct-bg)'
             }}>
-              <div className="cv-stack" style={{ gap: 'var(--cv-space-2)' }} onClick={select}>
+              <div className="ct-stack" style={{ gap: 'var(--ct-space-2)' }} onClick={select}>
                 {selectable ? <div tabIndex={-1} ref={(element) => {
                   if (element) nodeElements.current.set(key, element);
                   else nodeElements.current.delete(key);
@@ -205,7 +205,7 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
                   if (element) nodeElements.current.set(key, element);
                   else nodeElements.current.delete(key);
                 }} tabIndex={-1} style={ellipsis} title={name}>{name}</strong>}
-                <div className="cv-row">
+                <div className="ct-row">
                   {node?.type && <Badge>{node.type}</Badge>}
                   {node?.udp && <Badge>{t('proxies.udp')}</Badge>}
                   <Button size="sm" variant="ghost" disabled={testingNode === key} style={{ padding: 0 }} aria-label={t('proxies.nodeTest', { name })}
@@ -216,17 +216,17 @@ export function ProxiesPage({ api, bootstrap, busy, notify, refreshProxies }: Pa
               </div>
             </Card>;
           })}
-        </div> : <div className="cv-muted">{t('proxies.noResults')}</div>)}
+        </div> : <div className="ct-muted">{t('proxies.noResults')}</div>)}
       </Card>;
     })}
     {!!providers.length && <section>
       <SectionHeader title={t('proxies.providers')} />
-      <div className="cv-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,260px),1fr))' }}>
+      <div className="ct-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,260px),1fr))' }}>
         {providers.map(([name, provider]) => <Card key={name} style={{ minWidth: 0 }}>
-          <div className="cv-stack">
+          <div className="ct-stack">
             <strong style={ellipsis} title={name}>{name}</strong>
-            <div className="cv-row"><Badge>{t('proxies.count', { count: provider.proxies.length })}</Badge><Badge>{provider.vehicleType}</Badge></div>
-            {provider.updatedAt && <div className="cv-muted">{t('profiles.updated', { date: new Date(provider.updatedAt).toLocaleString(locale) })}</div>}
+            <div className="ct-row"><Badge>{t('proxies.count', { count: provider.proxies.length })}</Badge><Badge>{provider.vehicleType}</Badge></div>
+            {provider.updatedAt && <div className="ct-muted">{t('profiles.updated', { date: new Date(provider.updatedAt).toLocaleString(locale) })}</div>}
             {provider.subscriptionInfo && <TrafficUsage info={provider.subscriptionInfo} />}
             <div><Button size="sm" disabled={updatingProvider === name} onClick={() => void refreshProvider(name)}>{t('proxies.updateProvider')}</Button></div>
           </div>

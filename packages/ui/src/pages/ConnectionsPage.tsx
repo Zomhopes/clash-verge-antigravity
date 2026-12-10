@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pause, Play, Trash2, XCircle } from 'lucide-react';
-import type { ConnectionItem, TelemetryPayload, TrafficPoint } from '@clash-verge/shared';
+import type { ConnectionItem, TelemetryPayload, TrafficPoint } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import {
   Badge, Button, Card, EmptyState, Input, Modal, SectionHeader, SegmentedControl, Select
@@ -39,8 +39,8 @@ function SpeedSparkline({ history, label }: { history: TrafficPoint[]; label: st
       style={{ width: '100%', height: 44, display: 'block' }}
       preserveAspectRatio="none"
     >
-      <path d={buildPath((p) => p.down)} fill="none" stroke="var(--cv-text-info)" strokeWidth="1.8" />
-      <path d={buildPath((p) => p.up)} fill="none" stroke="var(--cv-text-success)" strokeWidth="1.4" strokeDasharray="3 2" />
+      <path d={buildPath((p) => p.down)} fill="none" stroke="var(--ct-text-info)" strokeWidth="1.8" />
+      <path d={buildPath((p) => p.up)} fill="none" stroke="var(--ct-text-success)" strokeWidth="1.4" strokeDasharray="3 2" />
     </svg>
   );
 }
@@ -139,27 +139,27 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
   const closedCount = telemetry?.closedConnections.length ?? 0;
 
   return (
-    <div className="cv-stack">
-      <div className="cv-stat-grid">
+    <div className="ct-stack">
+      <div className="ct-stat-grid">
         <Card compact>
-          <div className="cv-muted">{t('connections.downloadSpeed')}</div>
-          <div className="cv-stat-value" style={{ color: 'var(--cv-text-info)' }}>
+          <div className="ct-muted">{t('connections.downloadSpeed')}</div>
+          <div className="ct-stat-value" style={{ color: 'var(--ct-text-info)' }}>
             {formatBytes(telemetry?.traffic.down ?? 0, locale)}/s
           </div>
         </Card>
         <Card compact>
-          <div className="cv-muted">{t('connections.uploadSpeed')}</div>
-          <div className="cv-stat-value" style={{ color: 'var(--cv-text-success)' }}>
+          <div className="ct-muted">{t('connections.uploadSpeed')}</div>
+          <div className="ct-stat-value" style={{ color: 'var(--ct-text-success)' }}>
             {formatBytes(telemetry?.traffic.up ?? 0, locale)}/s
           </div>
         </Card>
         <Card compact>
-          <div className="cv-muted">{t('connections.memory')}</div>
-          <div className="cv-stat-value">{formatBytes(telemetry?.memoryBytes ?? 0, locale)}</div>
+          <div className="ct-muted">{t('connections.memory')}</div>
+          <div className="ct-stat-value">{formatBytes(telemetry?.memoryBytes ?? 0, locale)}</div>
         </Card>
         <Card compact>
-          <div className="cv-muted">{t('connections.totalTraffic')}</div>
-          <div className="cv-stat-value" style={{ fontSize: 13 }}>
+          <div className="ct-muted">{t('connections.totalTraffic')}</div>
+          <div className="ct-stat-value" style={{ fontSize: 13 }}>
             ↑ {formatBytes(telemetry?.uploadTotal ?? 0, locale)} · ↓ {formatBytes(telemetry?.downloadTotal ?? 0, locale)}
           </div>
         </Card>
@@ -167,7 +167,7 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
 
       {telemetry && telemetry.history.length > 1 && (
         <Card compact>
-          <div className="cv-muted" style={{ marginBottom: 4 }}>{t('connections.sparkline')}</div>
+          <div className="ct-muted" style={{ marginBottom: 4 }}>{t('connections.sparkline')}</div>
           <SpeedSparkline history={telemetry.history} label={t('connections.sparkline')} />
         </Card>
       )}
@@ -194,8 +194,8 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
           }
         />
 
-        <div className="cv-stack" style={{ gap: 'var(--cv-space-3)' }}>
-          <div className="cv-row-between">
+        <div className="ct-stack" style={{ gap: 'var(--ct-space-3)' }}>
+          <div className="ct-row-between">
             <SegmentedControl
               value={tab}
               options={[
@@ -204,7 +204,7 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
               ]}
               onChange={setTab}
             />
-            <div className="cv-row" style={{ flex: 1, minWidth: 200, justifyContent: 'flex-end' }}>
+            <div className="ct-row" style={{ flex: 1, minWidth: 200, justifyContent: 'flex-end' }}>
               <Input
                 value={search}
                 placeholder={t('connections.searchPlaceholder')}
@@ -227,30 +227,30 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
           {!list.length ? (
             <EmptyState title={t(tab === 'active' ? 'connections.emptyActive' : 'connections.emptyClosed')} />
           ) : (
-            <div className="cv-stack" style={{ gap: 6 }}>
+            <div className="ct-stack" style={{ gap: 6 }}>
               {list.map((item) => (
                 <div
                   key={`${item.id}-${item.closedAt ?? 'open'}`}
-                  className="cv-list-row cv-list-row-clickable"
+                  className="ct-list-row ct-list-row-clickable"
                   onClick={() => setSelected(item)}
                 >
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="cv-mono" style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div className="ct-mono" style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {connectionTitle(item)}
                     </div>
-                    <div className="cv-row" style={{ marginTop: 4 }}>
+                    <div className="ct-row" style={{ marginTop: 4 }}>
                       <Badge>{item.metadata.network.toUpperCase()}</Badge>
                       {item.metadata.process && <Badge>{item.metadata.process}</Badge>}
                       <Badge tone="info">{item.chains.slice().reverse().join(' → ') || '-'}</Badge>
                       {item.rule && (
-                        <span className="cv-muted">
+                        <span className="ct-muted">
                           {item.rule}{item.rulePayload ? `(${item.rulePayload})` : ''}
                         </span>
                       )}
                     </div>
                   </div>
-                  <div className="cv-row" style={{ flexShrink: 0 }} onClick={(event) => event.stopPropagation()}>
-                    <span className="cv-mono cv-muted">
+                  <div className="ct-row" style={{ flexShrink: 0 }} onClick={(event) => event.stopPropagation()}>
+                    <span className="ct-mono ct-muted">
                       ↑{formatBytes(item.upload, locale)} ↓{formatBytes(item.download, locale)}
                     </span>
                     {tab === 'active' && (
@@ -282,20 +282,20 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
             </>
           }
         >
-          <div className="cv-stack" style={{ gap: 8 }}>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.host')}</span><span className="cv-mono">{connectionTitle(selected)}</span></div>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.network')}</span><span>{selected.metadata.network} / {selected.metadata.type}</span></div>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.source')}</span><span className="cv-mono">{selected.metadata.sourceIP}:{selected.metadata.sourcePort}</span></div>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.destination')}</span><span className="cv-mono">{selected.metadata.destinationIP || '-'}:{selected.metadata.destinationPort || '-'}</span></div>
+          <div className="ct-stack" style={{ gap: 8 }}>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.host')}</span><span className="ct-mono">{connectionTitle(selected)}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.network')}</span><span>{selected.metadata.network} / {selected.metadata.type}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.source')}</span><span className="ct-mono">{selected.metadata.sourceIP}:{selected.metadata.sourcePort}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.destination')}</span><span className="ct-mono">{selected.metadata.destinationIP || '-'}:{selected.metadata.destinationPort || '-'}</span></div>
             {selected.metadata.process && (
-              <div className="cv-row-between"><span className="cv-muted">{t('connections.process')}</span><span className="cv-mono" style={{ overflowWrap: 'anywhere' }}>{selected.metadata.processPath || selected.metadata.process}</span></div>
+              <div className="ct-row-between"><span className="ct-muted">{t('connections.process')}</span><span className="ct-mono" style={{ overflowWrap: 'anywhere' }}>{selected.metadata.processPath || selected.metadata.process}</span></div>
             )}
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.chains')}</span><span className="cv-mono">{selected.chains.slice().reverse().join(' → ')}</span></div>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.rule')}</span><span className="cv-mono">{selected.rule}{selected.rulePayload ? ` (${selected.rulePayload})` : ''}</span></div>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.traffic')}</span><span className="cv-mono">↑ {formatBytes(selected.upload, locale)} / ↓ {formatBytes(selected.download, locale)}</span></div>
-            <div className="cv-row-between"><span className="cv-muted">{t('connections.startTime')}</span><span>{new Date(selected.start).toLocaleString(locale)}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.chains')}</span><span className="ct-mono">{selected.chains.slice().reverse().join(' → ')}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.rule')}</span><span className="ct-mono">{selected.rule}{selected.rulePayload ? ` (${selected.rulePayload})` : ''}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.traffic')}</span><span className="ct-mono">↑ {formatBytes(selected.upload, locale)} / ↓ {formatBytes(selected.download, locale)}</span></div>
+            <div className="ct-row-between"><span className="ct-muted">{t('connections.startTime')}</span><span>{new Date(selected.start).toLocaleString(locale)}</span></div>
             {selected.closedAt && (
-              <div className="cv-row-between"><span className="cv-muted">{t('connections.closedTime')}</span><span>{new Date(selected.closedAt).toLocaleString(locale)}</span></div>
+              <div className="ct-row-between"><span className="ct-muted">{t('connections.closedTime')}</span><span>{new Date(selected.closedAt).toLocaleString(locale)}</span></div>
             )}
           </div>
         </Modal>

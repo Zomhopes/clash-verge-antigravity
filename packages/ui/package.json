@@ -1,5 +1,5 @@
 {
-  "name": "@clash-verge/ui",
+  "name": "@clashtool/ui",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@clash-verge/shared": "workspace:*",
+    "@clashtool/shared": "workspace:*",
     "@modelcontextprotocol/ext-apps": "^1.0.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

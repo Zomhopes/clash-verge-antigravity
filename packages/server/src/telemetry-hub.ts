@@ -5,7 +5,7 @@ import { connect as tlsConnect } from 'node:tls';
 import type {
   ConnectionItem, IpInfoResult, LogEntry, LogLevel, Settings, SiteTestResult, TelemetryPayload, TestSiteItem,
   TrafficPoint
-} from '@clash-verge/shared';
+} from '@clashtool/shared';
 import WebSocket from 'ws';
 import { isTcpPortListening } from './core-manager.js';
 import { controllerAddress } from './mihomo-api.js';
@@ -139,7 +139,7 @@ function httpProbe(
     };
 
     const headers = {
-      'User-Agent': 'clash-verge-antigravity/1.0',
+      'User-Agent': 'clashtool/1.0',
       Accept: options.readBody ? 'application/json,text/plain,*/*' : '*/*',
       Connection: 'close'
     };

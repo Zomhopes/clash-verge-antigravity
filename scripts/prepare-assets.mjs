@@ -27,7 +27,7 @@ const GEO_ASSETS = [
 
 async function fetchOrThrow(url) {
   const headers = {
-    'User-Agent': 'clash-verge-antigravity-builder/1.0'
+    'User-Agent': 'clashtool-builder/1.0'
   };
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
   if (token && url.startsWith('https://api.github.com/')) {

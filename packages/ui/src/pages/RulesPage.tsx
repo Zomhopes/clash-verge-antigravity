@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { RulesPayload } from '@clash-verge/shared';
+import type { RulesPayload } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import { Badge, Button, Card, EmptyState, Input, SectionHeader, Select } from '../components/primitives.js';
 import { useI18n } from '../i18n/index.js';
@@ -63,7 +63,7 @@ export function RulesPage({ api, bootstrap, busy, notify, run }: PageProps) {
   }
 
   return (
-    <div className="cv-stack">
+    <div className="ct-stack">
       {providers.length > 0 && (
         <Card>
           <SectionHeader
@@ -74,20 +74,20 @@ export function RulesPage({ api, bootstrap, busy, notify, run }: PageProps) {
               </Button>
             }
           />
-          <div className="cv-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,240px),1fr))' }}>
+          <div className="ct-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,240px),1fr))' }}>
             {providers.map((provider) => (
-              <Card key={provider.name} compact style={{ background: 'var(--cv-bg)' }}>
-                <div className="cv-row-between">
+              <Card key={provider.name} compact style={{ background: 'var(--ct-bg)' }}>
+                <div className="ct-row-between">
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {provider.name}
                     </div>
-                    <div className="cv-row" style={{ marginTop: 4 }}>
+                    <div className="ct-row" style={{ marginTop: 4 }}>
                       <Badge>{provider.behavior}</Badge>
                       <Badge tone="info">{t('rules.ruleCount', { count: provider.ruleCount })}</Badge>
                     </div>
                     {provider.updatedAt && (
-                      <div className="cv-muted" style={{ marginTop: 4 }}>
+                      <div className="ct-muted" style={{ marginTop: 4 }}>
                         {new Date(provider.updatedAt).toLocaleString(locale)}
                       </div>
                     )}
@@ -112,8 +112,8 @@ export function RulesPage({ api, bootstrap, busy, notify, run }: PageProps) {
             </Button>
           }
         />
-        <div className="cv-stack" style={{ gap: 'var(--cv-space-3)' }}>
-          <div className="cv-row">
+        <div className="ct-stack" style={{ gap: 'var(--ct-space-3)' }}>
+          <div className="ct-row">
             <Input
               value={search}
               placeholder={t('rules.searchPlaceholder')}
@@ -139,12 +139,12 @@ export function RulesPage({ api, bootstrap, busy, notify, run }: PageProps) {
           {!visible.length ? (
             <EmptyState title={t('rules.empty')} />
           ) : (
-            <div className="cv-stack" style={{ gap: 6 }}>
+            <div className="ct-stack" style={{ gap: 6 }}>
               {visible.map((item, index) => (
-                <div key={`${item.type}-${item.payload}-${item.proxy}-${index}`} className="cv-list-row">
-                  <div className="cv-row" style={{ minWidth: 0, flex: 1 }}>
+                <div key={`${item.type}-${item.payload}-${item.proxy}-${index}`} className="ct-list-row">
+                  <div className="ct-row" style={{ minWidth: 0, flex: 1 }}>
                     <Badge>{item.type}</Badge>
-                    <span className="cv-mono" style={{ overflowWrap: 'anywhere' }}>{item.payload || '*'}</span>
+                    <span className="ct-mono" style={{ overflowWrap: 'anywhere' }}>{item.payload || '*'}</span>
                   </div>
                   <Badge tone="info">{item.proxy}</Badge>
                 </div>

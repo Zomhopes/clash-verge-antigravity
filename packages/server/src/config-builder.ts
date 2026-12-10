@@ -1,5 +1,5 @@
 import { renameSync, rmSync } from 'node:fs';
-import type { ProfileItem, Settings } from '@clash-verge/shared';
+import type { ProfileItem, Settings } from '@clashtool/shared';
 import { parse, stringify } from 'yaml';
 import type { CoreManager } from './core-manager.js';
 import { controllerAddress } from './mihomo-api.js';

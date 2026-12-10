@@ -10,7 +10,7 @@ export interface HostBridge {
 }
 
 async function bootstrap() {
-  const mcpApp = new McpApp({ name: 'Clash Verge', version: '1.0.0' }, {});
+  const mcpApp = new McpApp({ name: 'Clashtool', version: '1.0.0' }, {});
   let hostLocale: string | undefined;
 
   mcpApp.onhostcontextchanged = (ctx) => {

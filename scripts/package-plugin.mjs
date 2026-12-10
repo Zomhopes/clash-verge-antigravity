@@ -14,9 +14,9 @@ const outDir = resolve(
   args.find((arg) => arg.startsWith('--out-dir='))?.slice('--out-dir='.length)
   || join(root, 'release')
 );
-const archiveBase = `clash-verge-antigravity-v${version}-${platform}-${arch}${skipVendor ? '-novendor' : ''}`;
+const archiveBase = `clashtool-v${version}-${platform}-${arch}${skipVendor ? '-novendor' : ''}`;
 const stagingRoot = join(outDir, `.staging-${process.pid}`);
-const pluginDir = join(stagingRoot, 'clash-verge');
+const pluginDir = join(stagingRoot, 'clashtool');
 const zipPath = join(outDir, `${archiveBase}.zip`);
 
 const files = [
@@ -61,9 +61,9 @@ try {
   }
 
   rmSync(zipPath, { force: true });
-  execFileSync('zip', ['-r', '-q', zipPath, 'clash-verge'], { cwd: stagingRoot });
+  execFileSync('zip', ['-r', '-q', zipPath, 'clashtool'], { cwd: stagingRoot });
   const zipSize = statSync(zipPath).size;
-  console.log(`Packaged Clash Verge plugin: ${zipPath} (${(zipSize / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`Packaged Clashtool plugin: ${zipPath} (${(zipSize / 1024 / 1024).toFixed(2)} MB)`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

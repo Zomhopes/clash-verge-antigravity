@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { FilePlus2, Link2, RefreshCw } from 'lucide-react';
-import type { ProfileItem } from '@clash-verge/shared';
+import type { ProfileItem } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import type { ProfilePatch } from '../api.js';
 import { Badge, Button, Card, EmptyState, Input, Modal, NoticeBanner, Select, Switch, Textarea } from '../components/primitives.js';
@@ -98,8 +98,8 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
   const mergeOverrides = bootstrap.overrides.filter((item) => item.kind === 'merge' && (item.scope === 'profile' || item.id === profile?.mergeOverrideId));
   const scriptOverrides = bootstrap.overrides.filter((item) => item.kind === 'script' && (item.scope === 'profile' || item.id === profile?.scriptOverrideId));
   const overrideNameById = new Map(bootstrap.overrides.map((item) => [item.id, item.name]));
-  return <div className="cv-stack">
-    <div className="cv-row">
+  return <div className="ct-stack">
+    <div className="ct-row">
       <Button variant="primary" disabled={busy} onClick={() => open({ kind: 'remote' })}><Link2 size={14} aria-hidden />{t('profiles.importUrl')}</Button>
       <Button disabled={busy} onClick={() => open({ kind: 'local' }, starterYaml)}><FilePlus2 size={14} aria-hidden />{t('profiles.importLocal')}</Button>
       <Button disabled={busy || !bootstrap.profiles.some(({ type }) => type === 'remote')} onClick={() => void updateAll()}>
@@ -107,22 +107,22 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
       </Button>
     </div>
     {!bootstrap.profiles.length ? <EmptyState title={t('profiles.empty')} /> :
-      <div className="cv-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,260px),1fr))' }}>
+      <div className="ct-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,260px),1fr))' }}>
         {bootstrap.profiles.map((item) => {
           const active = item.id === bootstrap.activeProfileId;
           const host = urlHost(item.url);
           const activate = () => { if (!busy && !active) void run(() => api.selectProfile(item.id)); };
           return <div key={item.id} style={{ minWidth: 0 }} onClick={activate}>
             <Card style={{
-              minWidth: 0, height: '100%', borderColor: active ? 'var(--cv-border-info)' : undefined,
+              minWidth: 0, height: '100%', borderColor: active ? 'var(--ct-border-info)' : undefined,
               cursor: !active && !busy ? 'pointer' : undefined
             }}>
-              <div className="cv-stack">
+              <div className="ct-stack">
                 <div>
-                  <h2 className="cv-section-title" style={ellipsis} title={item.name}>{item.name}</h2>
-                  {host && <div className="cv-muted" style={ellipsis} title={host}>{host}</div>}
+                  <h2 className="ct-section-title" style={ellipsis} title={item.name}>{item.name}</h2>
+                  {host && <div className="ct-muted" style={ellipsis} title={host}>{host}</div>}
                 </div>
-                <div className="cv-row">
+                <div className="ct-row">
                   <Badge>{t(`profiles.${item.type}`)}</Badge>
                   {active && <Badge tone="info">{t('profiles.active')}</Badge>}
                   {item.mergeOverrideId && overrideNameById.has(item.mergeOverrideId) && (
@@ -133,8 +133,8 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
                   )}
                 </div>
                 {item.userInfo && <TrafficUsage info={item.userInfo} />}
-                <div className="cv-muted">{t('profiles.updated', { date: new Date(item.updatedAt).toLocaleString(locale) })}</div>
-                <div className="cv-row" onClick={(event) => event.stopPropagation()}>
+                <div className="ct-muted">{t('profiles.updated', { date: new Date(item.updatedAt).toLocaleString(locale) })}</div>
+                <div className="ct-row" onClick={(event) => event.stopPropagation()}>
                   {!active && <Button size="sm" variant="primary" disabled={busy} onClick={activate}>{t('profiles.activate')}</Button>}
                   {item.type === 'remote' && <Button size="sm" disabled={busy} onClick={() => void run(() => api.updateProfile(item.id))}>{t('profiles.update')}</Button>}
                   <Button size="sm" disabled={busy} onClick={() => open({ kind: 'meta', profile: item })}>{t('profiles.metadata')}</Button>
@@ -153,7 +153,7 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
         {t(dialog.kind === 'delete' ? 'app.delete' : dialog.kind === 'remote' || dialog.kind === 'local' ? 'profiles.import' : 'app.save')}
       </Button>}
     </>}>
-      <form id="profile-editor" className="cv-stack" onSubmit={(event) => void submit(event)}>
+      <form id="profile-editor" className="ct-stack" onSubmit={(event) => void submit(event)}>
         {failure && <div role="alert" style={{ overflowWrap: 'anywhere' }}><NoticeBanner tone="danger">{failure}</NoticeBanner></div>}
         {dialog.kind === 'delete' && <div style={{ overflowWrap: 'anywhere' }}>{t('profiles.confirmDelete', { name: dialog.profile.name })}</div>}
         {remoteFields && <label>{t('profiles.url')}<Input name="url" type="url" required defaultValue={profile?.url} /></label>}
@@ -162,8 +162,8 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
         {remoteFields && <>
           <label>{t('profiles.agent')}<Input name="userAgent" defaultValue={profile?.userAgent} /></label>
           <label>{t('profiles.interval')}<Input name="interval" type="number" min="0" step="any" defaultValue={profile?.updateIntervalHours ?? 0} /></label>
-          <div className="cv-row-between">{t('profiles.useProxy')}<Switch ariaLabel={t('profiles.useProxy')} checked={useProxy} disabled={busy} onChange={setUseProxy} /></div>
-          <div className="cv-row-between">{t('profiles.insecure')}<Switch ariaLabel={t('profiles.insecure')} checked={insecure} disabled={busy} onChange={setInsecure} /></div>
+          <div className="ct-row-between">{t('profiles.useProxy')}<Switch ariaLabel={t('profiles.useProxy')} checked={useProxy} disabled={busy} onChange={setUseProxy} /></div>
+          <div className="ct-row-between">{t('profiles.insecure')}<Switch ariaLabel={t('profiles.insecure')} checked={insecure} disabled={busy} onChange={setInsecure} /></div>
         </>}
         {dialog.kind === 'meta' && (
           <>

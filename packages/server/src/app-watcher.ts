@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { APP_WATCHER_LABEL } from '@clash-verge/shared';
+import { APP_WATCHER_LABEL } from '@clashtool/shared';
 import type { AppPaths } from './paths.js';
 import { PluginStore, writeFileAtomic } from './store.js';
 

@@ -5,14 +5,14 @@ import {
   type ProfileItem, type ProxiesPayload, type ProxyMode, type RulesPayload, type Settings,
   type SiteTestResult, type SysProxyConfig, type SysProxyStatus, type TelemetryPayload, type TestSiteItem,
   type ToolName, type UpdateCheckResult, type WebDavConfig
-} from '@clash-verge/shared';
+} from '@clashtool/shared';
 
 export type ProfilePatch = Partial<Pick<ProfileItem, 'name' | 'url' | 'userAgent' | 'updateIntervalHours'
   | 'useProxyForUpdate' | 'allowInsecure' | 'mergeOverrideId' | 'scriptOverrideId'>>;
 type DelayOptions = { url?: string; timeoutMs?: number };
 type Ok = { ok: boolean };
 
-export class ClashVergeApi {
+export class ClashtoolApi {
   constructor(private readonly mcpApp: McpApp) {}
 
   private async call<T>(name: ToolName, args?: Record<string, unknown>): Promise<T> {

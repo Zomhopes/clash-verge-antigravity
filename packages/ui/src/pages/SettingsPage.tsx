@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import type { Settings, SysProxyConfig } from '@clash-verge/shared';
+import type { Settings, SysProxyConfig } from '@clashtool/shared';
 import { languageOptions, type PageProps } from '../App.js';
 import { Button, Card, Input, SectionHeader, SegmentedControl, Select, Switch, Textarea } from '../components/primitives.js';
 import { TunDnsSection } from '../components/TunDnsSection.js';
@@ -21,7 +21,7 @@ const grid = { gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,230px),1fr)
 function FormSwitch({ label, checked, disabled, onChange }: {
   label: string; checked: boolean; disabled: boolean; onChange: (value: boolean) => void;
 }) {
-  return <div className="cv-row-between"><span>{label}</span>
+  return <div className="ct-row-between"><span>{label}</span>
     <Switch ariaLabel={label} checked={checked} disabled={disabled} onChange={onChange} />
   </div>;
 }
@@ -43,13 +43,13 @@ function SystemSettings({ bootstrap, api, busy, run, notify }: PageProps) {
   }
   return <Card style={{ minWidth: 0 }}>
     <SectionHeader title={t('settings.system')} />
-    <form className="cv-stack" onSubmit={(event) => void apply(event)}>
+    <form className="ct-stack" onSubmit={(event) => void apply(event)}>
       <FormSwitch label={t('home.sysProxy')} checked={enable} disabled={busy} onChange={setEnable} />
-      <div className="cv-row-between"><span>{t('home.service')}</span>
-        <span className="cv-muted">{bootstrap.sysProxy.activeService || t('app.unavailable')}</span>
+      <div className="ct-row-between"><span>{t('home.service')}</span>
+        <span className="ct-muted">{bootstrap.sysProxy.activeService || t('app.unavailable')}</span>
       </div>
       <FormSwitch label={t('settings.guard')} checked={guard} disabled={busy} onChange={setGuard} />
-      <div className="cv-grid-2" style={grid}>
+      <div className="ct-grid-2" style={grid}>
         <label>{t('settings.guardInterval')}<Input name="interval" type="number" min={5} required defaultValue={Math.max(5, config.guardIntervalSec)} /></label>
         <label>{t('settings.proxyHost')}<Input name="host" required defaultValue={config.host} /></label>
       </div>
@@ -89,8 +89,8 @@ function CoreSettings({ settings, busy, save }: { settings: Settings; busy: bool
   ];
   return <Card style={{ minWidth: 0 }}>
     <SectionHeader title={t('settings.clash')} />
-    <form className="cv-stack" onSubmit={submit}>
-      <div className="cv-grid-2" style={grid}>
+    <form className="ct-stack" onSubmit={submit}>
+      <div className="ct-grid-2" style={grid}>
         {portFields.map(([key, label, required]) => <label key={key}>{t(label)}
           <Input name={key} type="number" min={1} max={65535} required={required} defaultValue={settings[key] || undefined} />
         </label>)}
@@ -105,7 +105,7 @@ function CoreSettings({ settings, busy, save }: { settings: Settings; busy: bool
           {logLevels.map((value) => <option key={value} value={value}>{t(`settings.option.${value}`)}</option>)}
         </Select></label>
       </div>
-      <div className="cv-grid-2" style={grid}>
+      <div className="ct-grid-2" style={grid}>
         {coreFlags.map(([key, label]) => <FormSwitch key={key} label={t(label)} checked={flags[key]} disabled={busy}
           onChange={(value) => setFlags((previous) => ({ ...previous, [key]: value }))} />)}
       </div>
@@ -125,12 +125,12 @@ export function SettingsPage(props: PageProps) {
     ...coreFlags.map(([key]) => settings[key]), ...portFields.map(([key]) => settings[key]),
     settings.controllerHost, settings.defaultLatencyTestUrl, settings.defaultLatencyTimeoutMs, settings.findProcessMode, settings.logLevel
   ]);
-  return <div className="cv-stack">
+  return <div className="ct-stack">
     <SystemSettings key={JSON.stringify(settings.sysProxy)} {...props} />
     <TunDnsSection {...props} save={save} />
     <Card style={{ minWidth: 0 }}>
       <SectionHeader title={t('settings.startup')} />
-      <div className="cv-stack">
+      <div className="ct-stack">
         <div>
           <FormSwitch label={t('home.silentDaemon')} checked={settings.silentDaemon} disabled={busy} onChange={(silentDaemon) => {
             void run(async () => {
@@ -138,7 +138,7 @@ export function SettingsPage(props: PageProps) {
               if (status.lastError) throw new Error(status.lastError);
             }).then((ok) => { if (ok) notify('success', t('app.saved')); });
           }} />
-          <div className="cv-muted">{t('home.daemonHint')}</div>
+          <div className="ct-muted">{t('home.daemonHint')}</div>
         </div>
       </div>
     </Card>
@@ -146,13 +146,13 @@ export function SettingsPage(props: PageProps) {
     <UpdateBackupSection key={JSON.stringify(settings.webdav)} {...props} save={save} />
     <Card style={{ minWidth: 0 }}>
       <SectionHeader title={t('settings.interface')} />
-      <div className="cv-stack">
+      <div className="ct-stack">
         <fieldset disabled={busy} aria-label={t('app.language')} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, overflowX: 'auto' }}>
           <SegmentedControl value={settings.language} options={languageOptions.map(({ value, key }) => ({ value, label: t(key) }))}
             onChange={(language) => void save({ language })} />
         </fieldset>
-        <label>{t('settings.dataDir')}<Input className="cv-input cv-mono" readOnly value={bootstrap.dataDir} /></label>
-        <label>{t('settings.pluginRoot')}<Input className="cv-input cv-mono" readOnly value={bootstrap.pluginRoot} /></label>
+        <label>{t('settings.dataDir')}<Input className="ct-input ct-mono" readOnly value={bootstrap.dataDir} /></label>
+        <label>{t('settings.pluginRoot')}<Input className="ct-input ct-mono" readOnly value={bootstrap.pluginRoot} /></label>
       </div>
     </Card>
   </div>;

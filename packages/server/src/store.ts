@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { createDefaultSettings, type CoreHostingMode, type OverrideItem, type ProfileItem, type Settings } from '@clash-verge/shared';
+import { createDefaultSettings, type CoreHostingMode, type OverrideItem, type ProfileItem, type Settings } from '@clashtool/shared';
 import type { AppPaths } from './paths.js';
 
 export interface RuntimeLock {

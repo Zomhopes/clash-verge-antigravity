@@ -10,7 +10,7 @@ import {
   LAUNCH_DAEMON_LABEL,
   type DaemonServiceStatus,
   type Settings
-} from '@clash-verge/shared';
+} from '@clashtool/shared';
 import type { DaemonDelegate } from './core-manager.js';
 import { ensureAppDirs, resolveActiveMihomoBinary, type AppPaths } from './paths.js';
 import type { SysProxyDaemonDelegate, SysProxyDaemonPayload } from './sysproxy.js';

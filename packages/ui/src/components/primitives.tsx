@@ -13,7 +13,7 @@ export function Card({
 }) {
   return (
     <div
-      className={`cv-card ${compact ? 'cv-card-compact' : ''} ${className}`.trim()}
+      className={`ct-card ${compact ? 'ct-card-compact' : ''} ${className}`.trim()}
       style={style}
     >
       {children}
@@ -31,12 +31,12 @@ export function SectionHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="cv-row-between" style={{ marginBottom: 12 }}>
+    <div className="ct-row-between" style={{ marginBottom: 12 }}>
       <div>
-        <h3 className="cv-section-title">{title}</h3>
-        {subtitle ? <div className="cv-muted">{subtitle}</div> : null}
+        <h3 className="ct-section-title">{title}</h3>
+        {subtitle ? <div className="ct-muted">{subtitle}</div> : null}
       </div>
-      {action ? <div className="cv-row">{action}</div> : null}
+      {action ? <div className="ct-row">{action}</div> : null}
     </div>
   );
 }
@@ -53,17 +53,17 @@ export function Button({
 }) {
   const variantClass =
     variant === 'primary'
-      ? 'cv-btn-primary'
+      ? 'ct-btn-primary'
       : variant === 'danger'
-        ? 'cv-btn-danger'
+        ? 'ct-btn-danger'
         : variant === 'ghost'
-          ? 'cv-btn-ghost'
+          ? 'ct-btn-ghost'
           : '';
-  const sizeClass = size === 'sm' ? 'cv-btn-sm' : '';
+  const sizeClass = size === 'sm' ? 'ct-btn-sm' : '';
   return (
     <button
       type="button"
-      className={`cv-btn ${variantClass} ${sizeClass} ${className}`.trim()}
+      className={`ct-btn ${variantClass} ${sizeClass} ${className}`.trim()}
       {...props}
     >
       {children}
@@ -78,8 +78,8 @@ export function Badge({
   children: React.ReactNode;
   tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger';
 }) {
-  const toneClass = tone === 'neutral' ? '' : `cv-badge-${tone}`;
-  return <span className={`cv-badge ${toneClass}`.trim()}>{children}</span>;
+  const toneClass = tone === 'neutral' ? '' : `ct-badge-${tone}`;
+  return <span className={`ct-badge ${toneClass}`.trim()}>{children}</span>;
 }
 
 export function Switch({
@@ -100,11 +100,11 @@ export function Switch({
       aria-checked={checked}
       aria-label={ariaLabel}
       disabled={disabled}
-      className="cv-switch"
+      className="ct-switch"
       data-checked={checked ? 'true' : 'false'}
       onClick={() => onChange(!checked)}
     >
-      <span className="cv-switch-thumb" />
+      <span className="ct-switch-thumb" />
     </button>
   );
 }
@@ -119,7 +119,7 @@ export function SegmentedControl<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div className="cv-segmented" role="tablist">
+    <div className="ct-segmented" role="tablist">
       {options.map((opt) => (
         <button
           key={opt.value}
@@ -127,7 +127,7 @@ export function SegmentedControl<T extends string>({
           role="tab"
           aria-selected={value === opt.value}
           data-active={value === opt.value ? 'true' : 'false'}
-          className="cv-segmented-item"
+          className="ct-segmented-item"
           onClick={() => onChange(opt.value)}
         >
           {opt.label}
@@ -138,15 +138,15 @@ export function SegmentedControl<T extends string>({
 }
 
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={`cv-input ${props.className ?? ''}`.trim()} {...props} />;
+  return <input className={`ct-input ${props.className ?? ''}`.trim()} {...props} />;
 }
 
 export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea className={`cv-textarea ${props.className ?? ''}`.trim()} {...props} />;
+  return <textarea className={`ct-textarea ${props.className ?? ''}`.trim()} {...props} />;
 }
 
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={`cv-select ${props.className ?? ''}`.trim()} {...props} />;
+  return <select className={`ct-select ${props.className ?? ''}`.trim()} {...props} />;
 }
 
 export function NoticeBanner({
@@ -159,7 +159,7 @@ export function NoticeBanner({
   onDismiss?: () => void;
 }) {
   return (
-    <div className={`cv-notice cv-notice-${tone}`}>
+    <div className={`ct-notice ct-notice-${tone}`}>
       <div style={{ flex: 1, minWidth: 0 }}>{children}</div>
       {onDismiss ? (
         <Button variant="ghost" size="sm" onClick={onDismiss}>
@@ -180,8 +180,8 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="cv-empty">
-      <div style={{ fontWeight: 600, color: 'var(--cv-text)', marginBottom: 4 }}>{title}</div>
+    <div className="ct-empty">
+      <div style={{ fontWeight: 600, color: 'var(--ct-text)', marginBottom: 4 }}>{title}</div>
       {description ? <div style={{ marginBottom: action ? 12 : 0 }}>{description}</div> : null}
       {action}
     </div>
@@ -203,16 +203,16 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="cv-modal-backdrop" onClick={onClose}>
-      <div className="cv-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="cv-modal-header">
-          <h3 className="cv-section-title">{title}</h3>
+    <div className="ct-modal-backdrop" onClick={onClose}>
+      <div className="ct-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="ct-modal-header">
+          <h3 className="ct-section-title">{title}</h3>
           <Button variant="ghost" size="sm" onClick={onClose}>
             ×
           </Button>
         </div>
-        <div className="cv-modal-body">{children}</div>
-        {footer ? <div className="cv-modal-footer">{footer}</div> : null}
+        <div className="ct-modal-body">{children}</div>
+        {footer ? <div className="ct-modal-footer">{footer}</div> : null}
       </div>
     </div>
   );

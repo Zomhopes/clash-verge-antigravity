@@ -438,7 +438,7 @@ export function createDefaultSettings(secret: string): Settings {
       url: '',
       username: '',
       password: '',
-      directory: '/clash-verge-antigravity'
+      directory: '/clashtool'
     },
     testSites: DEFAULT_TEST_SITES.map((item) => ({ ...item })),
     selectedNodes: {}

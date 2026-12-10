@@ -1,8 +1,8 @@
 import type { TranslationKey } from './zh-CN.js';
 
 export const enUS: Record<TranslationKey, string> = {
-  'app.title': 'Clash Verge',
-  'app.loading': 'Connecting to Clash Verge plugin server...',
+  'app.title': 'Clashtool',
+  'app.loading': 'Connecting to Clashtool plugin server...',
   'app.retry': 'Retry',
   'app.refresh': 'Refresh',
   'app.save': 'Save',

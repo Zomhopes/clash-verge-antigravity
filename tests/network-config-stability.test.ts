@@ -13,7 +13,7 @@ import { BackupManager } from '../packages/server/src/backup.js';
 import { applyRuntimeConfig, buildRuntimeConfigObject } from '../packages/server/src/config-builder.js';
 import { CoreManager, generateLaunchAgentRunner } from '../packages/server/src/core-manager.js';
 import { generateWatcherPlist, parseAntigravityPidsFromPs, runAppWatcherLoop } from '../packages/server/src/app-watcher.js';
-import { createAppWatcherHandlers, createClashVergeServer } from '../packages/server/src/index.js';
+import { createAppWatcherHandlers, createClashtoolServer } from '../packages/server/src/index.js';
 import { OverrideEngine } from '../packages/server/src/override-engine.js';
 import { ensureAppDirs, resolveAppPaths } from '../packages/server/src/paths.js';
 import { ProfileManager } from '../packages/server/src/profile-manager.js';
@@ -66,7 +66,7 @@ function makeWatcherFixture(name: string, daemonRunning: boolean) {
 }
 
 async function connectServer(homeDir: string, dataDir: string, autoStartCore = false) {
-  const server = createClashVergeServer({ pluginRoot: ROOT, dataDir, homeDir, autoStartCore });
+  const server = createClashtoolServer({ pluginRoot: ROOT, dataDir, homeDir, autoStartCore });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: 'stability-test', version: '1.0.0' });
@@ -484,9 +484,9 @@ describe('Network & Startup Stability Regressions', () => {
     const davPort = (davServer.address() as { port: number }).port;
     const bm = new BackupManager(fx.paths, fx.store);
     expect(await bm.testWebDav({
-      url: `http://127.0.0.1:${davPort}/dav`, username: '', password: '', directory: '/backups/clash-verge'
+      url: `http://127.0.0.1:${davPort}/dav`, username: '', password: '', directory: '/backups/clashtool'
     })).toEqual({ ok: true });
-    expect(created.has('/dav/backups/clash-verge/')).toBe(true);
+    expect(created.has('/dav/backups/clashtool/')).toBe(true);
   });
 
   it('handles SysProxy renamed services, TUN routes, HTTPS/SOCKS drift, IPv6 commands, 4xx site probes, boot wait, and daemon update hint', async () => {
@@ -581,7 +581,7 @@ describe('Network & Startup Stability Regressions', () => {
       controllerPort: 29319
     };
     fx.store.saveSettings(settings);
-    const server1 = createClashVergeServer({ pluginRoot: ROOT, dataDir: fx.paths.dataDir, homeDir: join(tmpRoot, 'multi-instance-exit'), autoStartCore: true });
+    const server1 = createClashtoolServer({ pluginRoot: ROOT, dataDir: fx.paths.dataDir, homeDir: join(tmpRoot, 'multi-instance-exit'), autoStartCore: true });
     const [ct1, st1] = InMemoryTransport.createLinkedPair();
     const client1 = new Client({ name: 'c1', version: '1.0.0' });
     await Promise.all([server1.connect(st1), client1.connect(ct1)]);
@@ -593,7 +593,7 @@ describe('Network & Startup Stability Regressions', () => {
     expect(livePid).toBeGreaterThan(0);
 
     // Second instance attaches to same dataDir
-    const server2 = createClashVergeServer({ pluginRoot: ROOT, dataDir: fx.paths.dataDir, homeDir: join(tmpRoot, 'multi-instance-exit'), autoStartCore: true });
+    const server2 = createClashtoolServer({ pluginRoot: ROOT, dataDir: fx.paths.dataDir, homeDir: join(tmpRoot, 'multi-instance-exit'), autoStartCore: true });
     const [ct2, st2] = InMemoryTransport.createLinkedPair();
     const client2 = new Client({ name: 'c2', version: '1.0.0' });
     await Promise.all([server2.connect(st2), client2.connect(ct2)]);

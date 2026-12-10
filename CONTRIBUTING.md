@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你对 **Clash Verge for Antigravity** 的关注与支持！本文档说明了在本仓库中提交 Issue 与 Pull Request 的推荐流程。
+感谢你对 **Clashtool for Antigravity** 的关注与支持！本文档说明了在本仓库中提交 Issue 与 Pull Request 的推荐流程。
 
 ## 开发环境准备
 

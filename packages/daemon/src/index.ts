@@ -19,7 +19,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { DAEMON_SOCKET_PATH, DAEMON_SUPPORT_DIR } from '@clash-verge/shared';
+import { DAEMON_SOCKET_PATH, DAEMON_SUPPORT_DIR } from '@clashtool/shared';
 import { installPrivilegedDaemon, uninstallPrivilegedDaemon } from './installer.js';
 
 export const DAEMON_VERSION = '1.0.0';

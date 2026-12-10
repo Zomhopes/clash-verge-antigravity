@@ -1,8 +1,8 @@
-# Clash Verge for Antigravity
+# Clashtool for Antigravity
 
 [简体中文](./README.md) | [English](./README.en.md)
 
-> 本项目为独立的第三方开源社区插件，与 Google、Antigravity 及 Clash Verge 原项目无官方关联。
+> 本项目为独立的第三方开源社区插件，与 Google 及 Antigravity 无官方关联。
 
 内置于 Antigravity 的全功能 Mihomo（Clash.Meta）代理管理插件：自带内核与侧边栏 MCP App 图形界面，支持随 Antigravity 原生 0ms 自动随动启停，无需每次打开 Antigravity 前手动开启外部代理客户端。
 
@@ -14,7 +14,7 @@
 - **多订阅与覆写引擎（Overrides）**：支持远程订阅拉取（兼容纯 IP HTTPS 与异常 `Content-Type`）、本地配置导入、YAML 合并与 JavaScript 脚本覆写（含作用域隔离、全局去重与 Dry-Run 校验）。
 - **节点测速与实时遥测**：支持代理组节点切换、节点延迟测试、多站点并发测速（兼容纯 IP HTTPS 站点）、出口 IP 检测，以及实时流量、活跃连接（Connections）、分流规则（Rules）与日志（Logs）面板。
 - **更新与备份**：支持 Mihomo 内核与 Geo 资源更新，支持本地导入/导出与 WebDAV（含嵌套目录）备份及失败自动回滚。
-- **克制的 AI 权限边界**：40+ 底层管理接口仅对插件 UI 可见（`visibility: ['app']`），对聊天模型仅暴露 `open_clash_verge` 与 `clash_get_status` 两个安全工具，避免 Agent 误操作断开网络。
+- **克制的 AI 权限边界**：40+ 底层管理接口仅对插件 UI 可见（`visibility: ['app']`），对聊天模型仅暴露 `open_clashtool` 与 `clash_get_status` 两个安全工具，避免 Agent 误操作断开网络。
 
 ## 仓库结构
 
@@ -24,10 +24,10 @@
 .
 ├── .github/                  # GitHub Actions CI、Dependabot 与 Issue/PR 模板
 ├── packages/
-│   ├── shared/               # 共享类型定义与 MCP 工具契约 (@clash-verge/shared)
-│   ├── server/               # MCP 服务端、Mihomo 管理、App Watcher 随动监听、配置构建与遥测中心 (@clash-verge/server)
-│   ├── daemon/               # macOS 特权 LaunchDaemon 守护进程 (@clash-verge/daemon)
-│   └── ui/                   # React + Vite 单文件前端面板 (@clash-verge/ui)
+│   ├── shared/               # 共享类型定义与 MCP 工具契约 (@clashtool/shared)
+│   ├── server/               # MCP 服务端、Mihomo 管理、App Watcher 随动监听、配置构建与遥测中心 (@clashtool/server)
+│   ├── daemon/               # macOS 特权 LaunchDaemon 守护进程 (@clashtool/daemon)
+│   └── ui/                   # React + Vite 单文件前端面板 (@clashtool/ui)
 ├── plugin-manifest/          # Antigravity 插件清单、MCP 配置与图标资源
 ├── scripts/                  # 资源准备 (prepare-assets) 与本地插件安装 (install-plugin) 脚本
 ├── tests/                    # Vitest 单元测试与网络/配置稳定性回归测试
@@ -51,19 +51,19 @@
 适合绝大多数用户，无需安装 Node.js 或手动编译：
 
 1. **下载预打包插件**：前往本仓库的 **GitHub Releases** 页面，下载对应你 Mac 芯片架构的完整插件包并解压：
-   - Apple Silicon（M1 / M2 / M3 / M4）：`clash-verge-antigravity-v*-darwin-arm64.zip`
-   - Intel Mac：`clash-verge-antigravity-v*-darwin-x64.zip`
-   - 解压后会得到一个完整的 `clash-verge` 文件夹（已内置 Mihomo 内核、Geo 数据与插件界面）。
+   - Apple Silicon（M1 / M2 / M3 / M4）：`clashtool-v*-darwin-arm64.zip`
+   - Intel Mac：`clashtool-v*-darwin-x64.zip`
+   - 解压后会得到一个完整的 `clashtool` 文件夹（已内置 Mihomo 内核、Geo 数据与插件界面）。
 2. **打开 Antigravity 插件目录**：打开 macOS 访达（Finder），按下快捷键 `Cmd + Shift + G`，输入以下路径并回车（如果目录不存在，请先新建）：
    ```text
    ~/.gemini/config/plugins
    ```
-3. **直接拖入安装**：将解压得到的 `clash-verge` 文件夹直接拖入 `~/.gemini/config/plugins/` 中（最终路径应为 `~/.gemini/config/plugins/clash-verge/plugin.json`）。
+3. **直接拖入安装**：将解压得到的 `clashtool` 文件夹直接拖入 `~/.gemini/config/plugins/` 中（最终路径应为 `~/.gemini/config/plugins/clashtool/plugin.json`）。
 4. **解除 macOS 安全隔离（如系统拦截内置内核）**：如果首次启动时 macOS 提示无法验证开发者，在终端执行一次：
    ```bash
-   xattr -dr com.apple.quarantine ~/.gemini/config/plugins/clash-verge
+   xattr -dr com.apple.quarantine ~/.gemini/config/plugins/clashtool
    ```
-5. **重启并启用**：重启 Antigravity，在 **Plugins Manager** 中确认 **Clash Verge** 已启用。随后即可从左侧边栏或辅助栏打开 **Clash Verge**，导入订阅并一键开启系统代理（如需免密系统代理或 TUN 模式，可在 **设置 → TUN 与服务** 中一次性安装特权守护服务）。
+5. **重启并启用**：重启 Antigravity，在 **Plugins Manager** 中确认 **Clashtool** 已启用。随后即可从左侧边栏或辅助栏打开 **Clashtool**，导入订阅并一键开启系统代理（如需免密系统代理或 TUN 模式，可在 **设置 → TUN 与服务** 中一次性安装特权守护服务）。
 
 ---
 
@@ -84,7 +84,7 @@ pnpm prepare:assets
 # 3. 构建全部工作区包
 pnpm build
 
-# 4. 一键安装到 ~/.gemini/config/plugins/clash-verge
+# 4. 一键安装到 ~/.gemini/config/plugins/clashtool
 pnpm install:plugin
 ```
 
@@ -98,9 +98,9 @@ pnpm install:plugin
 插件默认会在启用后自动安装 Antigravity 随动监听服务（`com.clashtool.mihomo.watcher`）。如果在覆盖更新插件后需要手动安装或热重启随动监听，可运行：
 
 ```bash
-node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
-  --plugin-root=~/.gemini/config/plugins/clash-verge \
-  --data-dir=~/.gemini/antigravity/plugin_data/clash-verge
+node ~/.gemini/config/plugins/clashtool/dist/server.mjs --install-watcher \
+  --plugin-root=~/.gemini/config/plugins/clashtool \
+  --data-dir=~/.gemini/antigravity/plugin_data/clashtool
 ```
 
 ### 卸载插件
@@ -113,7 +113,7 @@ node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
    rm -f ~/Library/LaunchAgents/com.clashtool.mihomo.watcher.plist \
          ~/Library/LaunchAgents/com.clashtool.mihomo.agent.plist
    ```
-3. 在 Antigravity 中禁用并删除 `~/.gemini/config/plugins/clash-verge`。
+3. 在 Antigravity 中禁用并删除 `~/.gemini/config/plugins/clashtool`。
 
 ## 常用开发命令
 
@@ -122,10 +122,10 @@ node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
 | `pnpm typecheck` | 对所有工作区子包执行 TypeScript 类型检查 |
 | `pnpm test` | 使用 Vitest 运行全部单元测试与稳定性回归测试 |
 | `pnpm build` | 依次构建 `shared`、`daemon`、`server` 与 `ui` |
-| `pnpm build:shared` | 单独构建 `@clash-verge/shared` |
-| `pnpm build:daemon` | 单独构建 `@clash-verge/daemon` |
-| `pnpm build:server` | 单独构建 `@clash-verge/server` |
-| `pnpm build:ui` | 单独构建 `@clash-verge/ui`（单文件 HTML 产物） |
+| `pnpm build:shared` | 单独构建 `@clashtool/shared` |
+| `pnpm build:daemon` | 单独构建 `@clashtool/daemon` |
+| `pnpm build:server` | 单独构建 `@clashtool/server` |
+| `pnpm build:ui` | 单独构建 `@clashtool/ui`（单文件 HTML 产物） |
 | `pnpm prepare:assets` | 下载最新的 Mihomo 内核与 GeoIP/GeoSite 数据文件 |
 | `pnpm install:plugin` | 将构建产物与插件清单安装到本地 Antigravity 插件目录 |
 | `pnpm package:plugin` | 将完整插件目录打包为可直接拖放安装的 `release/*.zip` |
@@ -140,7 +140,7 @@ node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
 
 ## 免责声明
 
-- **非官方与商标声明**：本项目为独立的第三方开源社区插件，与 Google、Antigravity 以及 Clash Verge / Clash Verge Rev 原项目无任何官方隶属、赞助或背书关系。文档中提及的所有产品名称、标识与商标均归各自权利人所有。
+- **非官方与商标声明**：本项目为独立的第三方开源社区插件，与 Google 及 Antigravity 无任何官方隶属、赞助或背书关系。文档中提及的所有产品名称、标识与商标均归各自权利人所有。
 - **合规与合法使用**：本项目仅作为本地网络代理配置与调试管理工具，不内置、不提供、也不推荐任何代理节点或订阅服务。用户须自行确保其使用行为遵守所在国家/地区的法律法规，以及 Google、Antigravity 与其他第三方服务的服务条款（包括但不限于地域可用性及反滥用政策）。因违反相关法律法规或第三方服务条款导致的账号受限、服务中断或其他后果，均由用户自行承担。
 - **系统权限与使用风险**：本插件涉及 macOS 后台随动进程（`LaunchAgent`）、系统代理设置、可选的管理员特权守护进程（`LaunchDaemon` / TUN 模式）以及用户自定义的 YAML/JS 覆写脚本。请仅导入可信来源的订阅与覆写脚本。本软件按“现状（AS IS）”提供，不附带任何明示或暗示的担保；作者及贡献者不对因使用本软件造成的任何直接或间接损失承担责任。
 

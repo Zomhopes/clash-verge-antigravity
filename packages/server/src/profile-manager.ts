@@ -5,7 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
-import type { CoreStatus, ProfileItem, SubscriptionUserInfo } from '@clash-verge/shared';
+import type { CoreStatus, ProfileItem, SubscriptionUserInfo } from '@clashtool/shared';
 import { applyRuntimeConfig, buildRuntimeConfigObject, parseConfigMapping, type OverridePipelineHook } from './config-builder.js';
 import type { CoreManager } from './core-manager.js';
 import { MihomoApiClient } from './mihomo-api.js';

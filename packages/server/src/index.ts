@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   APP_ONLY_META, LAUNCH_DAEMON_LABEL, OPEN_UI_META, TOOL_NAMES as T, UI_RESOURCE_MIME, UI_RESOURCE_URI,
   type BootstrapPayload, type PublicStatusSummary, type Settings, type ToolName
-} from '@clash-verge/shared';
+} from '@clashtool/shared';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -96,7 +96,7 @@ function assertDistinctPorts(settings: Settings): void {
   }
 }
 
-export function createClashVergeServer(options?: {
+export function createClashtoolServer(options?: {
   pluginRoot?: string; dataDir?: string; homeDir?: string; autoStartCore?: boolean;
 }): Server {
   const paths = resolveAppPaths(options);
@@ -117,7 +117,7 @@ export function createClashVergeServer(options?: {
   };
   const api = new MihomoApiClient(getControllerEndpoint);
   const telemetry = new TelemetryHub(getControllerEndpoint);
-  const server = new Server({ name: 'clash-verge', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } });
+  const server = new Server({ name: 'clashtool', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } });
   const tools = new Map<string, { definition: Tool; call: (args: unknown) => object | Promise<object> }>();
   let autoStartPromise: Promise<void> = Promise.resolve();
   const autoStartEnabled = options?.autoStartCore !== false;
@@ -246,8 +246,8 @@ export function createClashVergeServer(options?: {
     return next;
   }
 
-  register(T.OPEN_UI, 'Open the Clash Verge app', empty, publicStatus);
-  register(T.GET_STATUS, 'Read Clash Verge status', empty, publicStatus);
+  register(T.OPEN_UI, 'Open the Clashtool app', empty, publicStatus);
+  register(T.GET_STATUS, 'Read Clashtool status', empty, publicStatus);
   register(T.APP_BOOTSTRAP, 'Load app state', empty, async (): Promise<BootstrapPayload> => {
     await awaitAutoStart();
     const settings = store.loadSettings();
@@ -668,7 +668,7 @@ export function createClashVergeServer(options?: {
       const tool = tools.get(params.name);
       if (!tool) throw new Error(`Unknown tool: ${params.name}`);
       const structuredContent: Record<string, unknown> = { ...await tool.call(params.arguments ?? {}) };
-      const message = params.name === T.OPEN_UI ? 'Clash Verge UI is ready.'
+      const message = params.name === T.OPEN_UI ? 'Clashtool UI is ready.'
         : params.name === T.GET_STATUS ? `Mihomo is ${structuredContent.running ? 'running' : 'stopped'}.` : 'Done.';
       return { content: [{ type: 'text' as const, text: message }], structuredContent };
     } catch (error) {
@@ -677,15 +677,15 @@ export function createClashVergeServer(options?: {
     }
   });
   server.setRequestHandler(ListResourcesRequestSchema, () => ({
-    resources: [{ uri: UI_RESOURCE_URI, name: 'Clash Verge UI', mimeType: UI_RESOURCE_MIME, _meta: uiMeta }]
+    resources: [{ uri: UI_RESOURCE_URI, name: 'Clashtool UI', mimeType: UI_RESOURCE_MIME, _meta: uiMeta }]
   }));
   server.setRequestHandler(ReadResourceRequestSchema, ({ params }) => {
     if (params.uri !== UI_RESOURCE_URI) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${params.uri}`);
-    const configured = process.env.CLASH_VERGE_UI_HTML;
+    const configured = process.env.CLASHTOOL_UI_HTML ?? process.env.CLASH_VERGE_UI_HTML;
     const file = [configured, join(paths.pluginRoot, 'dist/ui/index.html'), join(paths.pluginRoot, 'packages/ui/dist/index.html')]
       .find((candidate) => candidate && existsSync(candidate));
     const html = configured?.trimStart().startsWith('<') ? configured : file ? readFileSync(file, 'utf8') : undefined;
-    if (!html) throw new McpError(ErrorCode.InternalError, 'Clash Verge UI artifact is missing');
+    if (!html) throw new McpError(ErrorCode.InternalError, 'Clashtool UI artifact is missing');
     return { contents: [{ uri: UI_RESOURCE_URI, mimeType: UI_RESOURCE_MIME, text: html, _meta: uiMeta }] };
   });
 
@@ -927,7 +927,7 @@ if (isDirectRun) {
   } else if (process.argv.includes('--install-watcher')) {
     await installAppWatcher(resolveAppPaths(), fileURLToPath(import.meta.url), { forceRestart: true });
   } else {
-    const server = createClashVergeServer({ autoStartCore: !process.argv.includes('--no-autostart') });
+    const server = createClashtoolServer({ autoStartCore: !process.argv.includes('--no-autostart') });
     await server.connect(new StdioServerTransport());
   }
 }

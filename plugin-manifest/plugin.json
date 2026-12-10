@@ -1,12 +1,12 @@
 {
-  "name": "clash-verge",
-  "displayName": "Clash Verge",
+  "name": "clashtool",
+  "displayName": "Clashtool",
   "version": "1.0.0",
   "description": "Built-in Mihomo (Clash.Meta) proxy manager for Antigravity: subscriptions, YAML/JS overrides, node latency testing, system proxy, silent LaunchAgent daemon, TUN mode, real-time connections, rules, logs, and backup.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Open the Clash Verge proxy dashboard",
-    "Check current Clash Verge proxy status and active profile",
+    "Open the Clashtool proxy dashboard",
+    "Check current Clashtool proxy status and active profile",
     "Show whether system proxy or TUN mode is active"
   ]
 }

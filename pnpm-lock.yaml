@@ -23,13 +23,13 @@ importers:
 
   packages/daemon:
     dependencies:
-      '@clash-verge/shared':
+      '@clashtool/shared':
         specifier: workspace:*
         version: link:../shared
 
   packages/server:
     dependencies:
-      '@clash-verge/shared':
+      '@clashtool/shared':
         specifier: workspace:*
         version: link:../shared
       '@modelcontextprotocol/sdk':
@@ -53,7 +53,7 @@ importers:
 
   packages/ui:
     dependencies:
-      '@clash-verge/shared':
+      '@clashtool/shared':
         specifier: workspace:*
         version: link:../shared
       '@modelcontextprotocol/ext-apps':

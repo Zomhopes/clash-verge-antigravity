@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { BackupEntry, OverrideItem, ProfileItem, Settings, WebDavConfig } from '@clash-verge/shared';
+import type { BackupEntry, OverrideItem, ProfileItem, Settings, WebDavConfig } from '@clashtool/shared';
 import { ensureAppDirs, type AppPaths } from './paths.js';
 import { PluginStore, writeFileAtomic } from './store.js';
 
-export interface ClashVergeBackupBundle {
+export interface ClashtoolBackupBundle {
   version: 1;
   exportedAt: number;
   settings: Settings;
@@ -43,7 +43,7 @@ function formatBackupFilename(date = new Date()): string {
     pad(date.getUTCMonth() + 1),
     pad(date.getUTCDate())
   ].join('') + '-' + [pad(date.getUTCHours()), pad(date.getUTCMinutes()), pad(date.getUTCSeconds())].join('');
-  return `clash-verge-backup-${stamp}.json`;
+  return `clashtool-backup-${stamp}.json`;
 }
 
 function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: string; segments: string[] } {
@@ -59,7 +59,7 @@ function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: st
     throw new Error('WebDAV URL must use http or https');
   }
   const baseUrl = rawUrl.replace(/\/+$/, '');
-  const rawSegments = (config.directory || '/clash-verge-antigravity')
+  const rawSegments = (config.directory || '/clashtool')
     .split('/')
     .filter((segment) => segment && segment !== '.' && segment !== '..')
     .map((segment) => encodeURIComponent(segment));
@@ -119,7 +119,7 @@ export class BackupManager {
     this.fetchFn = options?.fetchFn ?? fetch;
   }
 
-  exportLocal(): { filename: string; content: string; bundle: ClashVergeBackupBundle } {
+  exportLocal(): { filename: string; content: string; bundle: ClashtoolBackupBundle } {
     ensureAppDirs(this.paths);
     const settings = this.store.loadSettings();
     const profilesState = this.store.loadProfiles();
@@ -143,7 +143,7 @@ export class BackupManager {
       }
     }
 
-    const bundle: ClashVergeBackupBundle = {
+    const bundle: ClashtoolBackupBundle = {
       version: 1,
       exportedAt: Date.now(),
       settings,
@@ -171,10 +171,10 @@ export class BackupManager {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('Backup bundle must be a JSON object');
     }
-    const bundle = parsed as Partial<ClashVergeBackupBundle>;
+    const bundle = parsed as Partial<ClashtoolBackupBundle>;
     if (bundle.version !== 1 || !bundle.settings || typeof bundle.settings !== 'object' || Array.isArray(bundle.settings)
       || !bundle.profilesState || !Array.isArray(bundle.profilesState.items)) {
-      throw new Error('Unsupported or malformed Clash Verge backup bundle');
+      throw new Error('Unsupported or malformed Clashtool backup bundle');
     }
     const candidateSettings = bundle.settings as Partial<Settings>;
     if (candidateSettings.mixedPort !== undefined
@@ -249,7 +249,7 @@ export class BackupManager {
     };
   }
 
-  restoreBundleSnapshot(snapshot: ClashVergeBackupBundle): void {
+  restoreBundleSnapshot(snapshot: ClashtoolBackupBundle): void {
     ensureAppDirs(this.paths);
     const currentProfiles = this.store.loadProfiles();
     const currentOverrides = this.store.loadOverrides();

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { DAEMON_SOCKET_PATH, DAEMON_SUPPORT_DIR, LAUNCH_DAEMON_LABEL } from '@clash-verge/shared';
+import { DAEMON_SOCKET_PATH, DAEMON_SUPPORT_DIR, LAUNCH_DAEMON_LABEL } from '@clashtool/shared';
 import { DAEMON_VERSION } from './index.js';
 
 const execFileAsync = promisify(execFile);
@@ -128,9 +128,9 @@ export function generateInstallScript(options: DaemonInstallOptions): {
     '/bin/chmod 0755 "$TMP_MIHOMO"',
     '/usr/bin/codesign --force --sign - "$TMP_MIHOMO" >/dev/null 2>&1 || true',
     `/bin/mv -f "$TMP_MIHOMO" ${shellQuote(installedMihomo)}`,
-    `cat <<'__CV_CONFIG_EOF__' > ${shellQuote(configPath + '.tmp')}`,
+    `cat <<'__CT_CONFIG_EOF__' > ${shellQuote(configPath + '.tmp')}`,
     configJson.trimEnd(),
-    '__CV_CONFIG_EOF__',
+    '__CT_CONFIG_EOF__',
     `/usr/sbin/chown root:wheel ${shellQuote(configPath + '.tmp')}`,
     `/bin/chmod 0644 ${shellQuote(configPath + '.tmp')}`,
     `/bin/mv -f ${shellQuote(configPath + '.tmp')} ${shellQuote(configPath)}`,
@@ -138,9 +138,9 @@ export function generateInstallScript(options: DaemonInstallOptions): {
     `/usr/sbin/chown ${ownerUid}:${ownerGid} ${shellQuote(tokenPath + '.tmp')}`,
     `/bin/chmod 0600 ${shellQuote(tokenPath + '.tmp')}`,
     `/bin/mv -f ${shellQuote(tokenPath + '.tmp')} ${shellQuote(tokenPath)}`,
-    `cat <<'__CV_PLIST_EOF__' > ${shellQuote(plistPath + '.tmp')}`,
+    `cat <<'__CT_PLIST_EOF__' > ${shellQuote(plistPath + '.tmp')}`,
     plistContent.trimEnd(),
-    '__CV_PLIST_EOF__',
+    '__CT_PLIST_EOF__',
     `/usr/sbin/chown root:wheel ${shellQuote(plistPath + '.tmp')}`,
     `/bin/chmod 0644 ${shellQuote(plistPath + '.tmp')}`,
     `/bin/mv -f ${shellQuote(plistPath + '.tmp')} ${shellQuote(plistPath)}`,
@@ -170,7 +170,7 @@ async function runPrivilegedScript(
   scriptContent: string,
   execFn: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
 ): Promise<void> {
-  const dir = mkdtempSync(join(tmpdir(), 'clash-verge-daemon-'));
+  const dir = mkdtempSync(join(tmpdir(), 'clashtool-daemon-'));
   chmodSync(dir, 0o700);
   const scriptPath = join(dir, 'run.sh');
   try {

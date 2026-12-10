@@ -1,4 +1,4 @@
-import type { ProxiesPayload, ProxyGroup, ProxyMode, ProxyNode, ProxyProvider, RuleItem, RuleProvider } from '@clash-verge/shared';
+import type { ProxiesPayload, ProxyGroup, ProxyMode, ProxyNode, ProxyProvider, RuleItem, RuleProvider } from '@clashtool/shared';
 
 export function controllerAddress(host: string, port: number): string {
   return `${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;

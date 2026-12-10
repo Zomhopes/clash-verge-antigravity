@@ -48,7 +48,7 @@ describe('paths and store', () => {
     vi.stubEnv('PLUGIN_DATA', undefined);
     expect(resolveAppPaths().pluginRoot).toBe(process.cwd());
     expect(resolveAppPaths({ homeDir: paths.dataDir }).dataDir)
-      .toBe(join(paths.dataDir, '.gemini/config/plugin-data/clash-verge'));
+      .toBe(join(paths.dataDir, '.gemini/config/plugin-data/clashtool'));
     expect(paths.launchAgentPlist).toContain(`Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist`);
     expect(paths.mihomoBinary).toBe(paths.vendorMihomo);
     vi.stubEnv('PLUGIN_ROOT', paths.dataDir);

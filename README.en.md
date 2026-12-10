@@ -1,8 +1,8 @@
-# Clash Verge for Antigravity
+# Clashtool for Antigravity
 
 [简体中文](./README.md) | [English](./README.en.md)
 
-> This is an independent, unofficial community plugin and is not affiliated with, endorsed by, or sponsored by Google, Antigravity, or the upstream Clash Verge project.
+> This is an independent, unofficial community plugin and is not affiliated with, endorsed by, or sponsored by Google or Antigravity.
 
 A self-contained **Mihomo (Clash.Meta)** proxy manager plugin built directly into **Antigravity**. It ships its own proxy core and a full-featured MCP App sidebar UI, with native macOS `NSWorkspace` 0ms lifecycle hooks that start and stop the proxy automatically with Antigravity—so you no longer need to launch an external proxy client manually before opening the app.
 
@@ -14,7 +14,7 @@ A self-contained **Mihomo (Clash.Meta)** proxy manager plugin built directly int
 - **Subscriptions & Override Engine**: Remote subscription fetching (with IP-literal HTTPS and lenient `Content-Type` handling), local YAML import, YAML merge overrides, JavaScript script overrides (global/profile scopes, deduplication, and Dry-Run validation).
 - **Latency Testing & Real-Time Telemetry**: Proxy group switching, node delay checks, concurrent site reachability probes (including IP-literal HTTPS targets), exit IP detection, plus live traffic, active connections, rules, and log viewers.
 - **Updates & Backups**: In-app Mihomo core & Geo asset updates, local backup export/import, and WebDAV sync (supporting nested directories) with automatic rollback on failure.
-- **Strict AI Permission Boundary**: 40+ management tools are restricted to the UI only (`visibility: ['app']`); only two safe tools (`open_clash_verge` and `clash_get_status`) are exposed to the chat model.
+- **Strict AI Permission Boundary**: 40+ management tools are restricted to the UI only (`visibility: ['app']`); only two safe tools (`open_clashtool` and `clash_get_status`) are exposed to the chat model.
 
 ## Repository Structure
 
@@ -24,10 +24,10 @@ This project is organized as a `pnpm` monorepo:
 .
 ├── .github/                  # GitHub Actions CI, Dependabot, and Issue/PR templates
 ├── packages/
-│   ├── shared/               # Shared TypeScript types and MCP tool contracts (@clash-verge/shared)
-│   ├── server/               # MCP server, Mihomo core manager, App Watcher, config builder & telemetry hub (@clash-verge/server)
-│   ├── daemon/               # Privileged macOS LaunchDaemon service (@clash-verge/daemon)
-│   └── ui/                   # Single-file React + Vite MCP App UI (@clash-verge/ui)
+│   ├── shared/               # Shared TypeScript types and MCP tool contracts (@clashtool/shared)
+│   ├── server/               # MCP server, Mihomo core manager, App Watcher, config builder & telemetry hub (@clashtool/server)
+│   ├── daemon/               # Privileged macOS LaunchDaemon service (@clashtool/daemon)
+│   └── ui/                   # Single-file React + Vite MCP App UI (@clashtool/ui)
 ├── plugin-manifest/          # Antigravity plugin manifest, MCP config, and logo asset
 ├── scripts/                  # Vendor asset downloader (prepare-assets) and plugin installer (install-plugin)
 ├── tests/                    # Vitest unit, integration, and network/config stability tests
@@ -51,19 +51,19 @@ This project is organized as a `pnpm` monorepo:
 Best for most users—no Node.js or build tools required:
 
 1. **Download the pre-packaged plugin**: Go to the **GitHub Releases** page and download the archive matching your Mac architecture, then unzip it:
-   - Apple Silicon (M1 / M2 / M3 / M4): `clash-verge-antigravity-v*-darwin-arm64.zip`
-   - Intel Mac: `clash-verge-antigravity-v*-darwin-x64.zip`
-   - Unzipping produces a self-contained `clash-verge` folder (including the Mihomo core, Geo assets, and plugin UI).
+   - Apple Silicon (M1 / M2 / M3 / M4): `clashtool-v*-darwin-arm64.zip`
+   - Intel Mac: `clashtool-v*-darwin-x64.zip`
+   - Unzipping produces a self-contained `clashtool` folder (including the Mihomo core, Geo assets, and plugin UI).
 2. **Open Antigravity's plugins folder**: In Finder, press `Cmd + Shift + G`, enter the path below, and press Enter (create the folder if it does not exist yet):
    ```text
    ~/.gemini/config/plugins
    ```
-3. **Drag and drop**: Drag the extracted `clash-verge` folder directly into `~/.gemini/config/plugins/` (the resulting path should be `~/.gemini/config/plugins/clash-verge/plugin.json`).
+3. **Drag and drop**: Drag the extracted `clashtool` folder directly into `~/.gemini/config/plugins/` (the resulting path should be `~/.gemini/config/plugins/clashtool/plugin.json`).
 4. **Clear macOS quarantine (if Gatekeeper blocks the bundled core)**: On first launch, if macOS warns about an unverified developer, run once in Terminal:
    ```bash
-   xattr -dr com.apple.quarantine ~/.gemini/config/plugins/clash-verge
+   xattr -dr com.apple.quarantine ~/.gemini/config/plugins/clashtool
    ```
-5. **Restart & enable**: Restart Antigravity and confirm **Clash Verge** is enabled in the **Plugins Manager**. Open **Clash Verge** from the sidebar or auxiliary pane, import your subscription, and enable **System Proxy** (for passwordless system proxy or TUN mode, install the privileged `LaunchDaemon` under **Settings → TUN & Service**).
+5. **Restart & enable**: Restart Antigravity and confirm **Clashtool** is enabled in the **Plugins Manager**. Open **Clashtool** from the sidebar or auxiliary pane, import your subscription, and enable **System Proxy** (for passwordless system proxy or TUN mode, install the privileged `LaunchDaemon` under **Settings → TUN & Service**).
 
 ---
 
@@ -84,7 +84,7 @@ pnpm prepare:assets
 # 3. Build all workspace packages
 pnpm build
 
-# 4. Install into ~/.gemini/config/plugins/clash-verge
+# 4. Install into ~/.gemini/config/plugins/clashtool
 pnpm install:plugin
 ```
 
@@ -98,9 +98,9 @@ pnpm install:plugin
 The plugin installs the `com.clashtool.mihomo.watcher` LaunchAgent automatically on startup. If you want to install or reload it manually after an update:
 
 ```bash
-node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
-  --plugin-root=~/.gemini/config/plugins/clash-verge \
-  --data-dir=~/.gemini/antigravity/plugin_data/clash-verge
+node ~/.gemini/config/plugins/clashtool/dist/server.mjs --install-watcher \
+  --plugin-root=~/.gemini/config/plugins/clashtool \
+  --data-dir=~/.gemini/antigravity/plugin_data/clashtool
 ```
 
 ### Uninstalling
@@ -113,7 +113,7 @@ node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
    rm -f ~/Library/LaunchAgents/com.clashtool.mihomo.watcher.plist \
          ~/Library/LaunchAgents/com.clashtool.mihomo.agent.plist
    ```
-3. Disable the plugin in Antigravity and remove `~/.gemini/config/plugins/clash-verge`.
+3. Disable the plugin in Antigravity and remove `~/.gemini/config/plugins/clashtool`.
 
 ## Development Scripts
 
@@ -122,10 +122,10 @@ node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
 | `pnpm typecheck` | Run TypeScript typechecking across all workspace packages |
 | `pnpm test` | Run all Vitest unit, integration, and stability regression tests |
 | `pnpm build` | Build `shared`, `daemon`, `server`, and `ui` in dependency order |
-| `pnpm build:shared` | Build `@clash-verge/shared` only |
-| `pnpm build:daemon` | Build `@clash-verge/daemon` only |
-| `pnpm build:server` | Build `@clash-verge/server` only |
-| `pnpm build:ui` | Build `@clash-verge/ui` (single-file HTML bundle) only |
+| `pnpm build:shared` | Build `@clashtool/shared` only |
+| `pnpm build:daemon` | Build `@clashtool/daemon` only |
+| `pnpm build:server` | Build `@clashtool/server` only |
+| `pnpm build:ui` | Build `@clashtool/ui` (single-file HTML bundle) only |
 | `pnpm prepare:assets` | Download the latest Mihomo core and GeoIP/GeoSite data files |
 | `pnpm install:plugin` | Install built artifacts and manifests into the local Antigravity plugins directory |
 | `pnpm package:plugin` | Package the complete plugin directory into a drag-and-drop `release/*.zip` archive |
@@ -140,7 +140,7 @@ Because this project manages a local proxy core, macOS system proxy settings, a 
 
 ## Disclaimer
 
-- **Unofficial & Trademark Notice**: This project is an independent third-party community plugin and is not affiliated with, endorsed by, or sponsored by Google, Antigravity, or the original Clash Verge / Clash Verge Rev projects. All product names, logos, and trademarks belong to their respective owners.
+- **Unofficial & Trademark Notice**: This project is an independent third-party community plugin and is not affiliated with, endorsed by, or sponsored by Google or Antigravity. All product names, logos, and trademarks belong to their respective owners.
 - **Compliance & Acceptable Use**: This software is provided solely as a local network proxy management and debugging tool. It does not bundle, provide, or endorse any proxy nodes or subscription services. You are solely responsible for ensuring that your use complies with all applicable local laws and regulations as well as the Terms of Service of Google, Antigravity, and any third-party services (including regional availability and anti-abuse policies). Any account restrictions, service interruptions, or legal consequences arising from misuse are solely the user's responsibility.
 - **System Privileges & No Warranty**: This plugin interacts with macOS background services (`LaunchAgent`), system proxy settings, an optional privileged `LaunchDaemon` (for TUN mode and passwordless proxy switching), and user-supplied YAML/JavaScript overrides. Only import subscriptions and override scripts from sources you trust. The software is provided "AS IS", without warranty of any kind, express or implied; the authors and contributors shall not be liable for any direct or indirect damages arising from its use.
 

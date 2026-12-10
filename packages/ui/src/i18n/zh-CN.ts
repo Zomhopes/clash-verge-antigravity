@@ -1,6 +1,6 @@
 export const zhCN = {
-  'app.title': 'Clash Verge',
-  'app.loading': '正在连接 Clash Verge 插件服务...',
+  'app.title': 'Clashtool',
+  'app.loading': '正在连接 Clashtool 插件服务...',
   'app.retry': '重试',
   'app.refresh': '刷新',
   'app.save': '保存',

@@ -81,7 +81,7 @@ afterEach(async () => {
 
 describe('M3 PrivilegedDaemon & DaemonClient security and sysproxy', () => {
   it('enforces token auth, binary whitelist, path traversal protection, and passwordless sysproxy', async () => {
-    const root = makeTempDir('cv-m3-daemon-');
+    const root = makeTempDir('ct-m3-daemon-');
     const supportDir = join(root, 'support');
     const workDir = join(root, 'data', 'mihomo');
     const socketPath = join(root, 'daemon.sock');
@@ -220,7 +220,7 @@ describe('M3 PrivilegedDaemon & DaemonClient security and sysproxy', () => {
     const { script, plistContent } = generateInstallScript({
       daemonScriptSource: '/opt/plugin/dist/daemon.mjs',
       mihomoBinarySource: '/opt/plugin/vendor/mihomo',
-      allowedWorkDir: '/Users/alice/.gemini/antigravity/plugin_data/clash-verge/mihomo',
+      allowedWorkDir: '/Users/alice/.gemini/antigravity/plugin_data/clashtool/mihomo',
       nodePath: '/opt/homebrew/bin/node',
       ownerUid: 501,
       ownerGid: 20
@@ -240,7 +240,7 @@ describe('M3 PrivilegedDaemon & DaemonClient security and sysproxy', () => {
 
 describe('M3 AssetUpdater SHA256 verification and automatic rollback', () => {
   it('verifies SHA256 and automatically rolls back Mihomo when health restart fails', async () => {
-    const root = makeTempDir('cv-m3-updater-');
+    const root = makeTempDir('ct-m3-updater-');
     const paths = resolveAppPaths({ pluginRoot: root, dataDir: join(root, 'data'), homeDir: root });
     ensureAppDirs(paths);
     mkdirSync(join(paths.dataDir, 'bin'), { recursive: true });
@@ -321,7 +321,7 @@ describe('M3 AssetUpdater SHA256 verification and automatic rollback', () => {
 
 describe('M3 BackupManager local and WebDAV backup/restore', () => {
   it('exports/imports local bundles safely and completes full WebDAV PROPFIND/MKCOL/PUT/GET/DELETE cycle', async () => {
-    const root = makeTempDir('cv-m3-backup-');
+    const root = makeTempDir('ct-m3-backup-');
     const paths = resolveAppPaths({ pluginRoot: root, dataDir: join(root, 'data'), homeDir: root });
     ensureAppDirs(paths);
     const store = new PluginStore(paths);
@@ -339,7 +339,7 @@ describe('M3 BackupManager local and WebDAV backup/restore', () => {
 
     // Local export + path-traversal rejection
     const exported = backup.exportLocal();
-    expect(exported.filename).toMatch(/^clash-verge-backup-.*\.json$/);
+    expect(exported.filename).toMatch(/^clashtool-backup-.*\.json$/);
     const malicious = JSON.parse(exported.content) as Record<string, unknown>;
     malicious.profileFiles = { '../evil.yaml': 'bad' };
     expect(() => backup.importLocal(JSON.stringify(malicious))).toThrow(/Unsafe profile filename/);
@@ -448,7 +448,7 @@ describe('M3 BackupManager local and WebDAV backup/restore', () => {
 
 describe('M3 TUN toggle under running LaunchDaemon', () => {
   it('stays in launch_daemon mode when disabling TUN so macOS never hits root->user TIME_WAIT EADDRINUSE', async () => {
-    const root = makeTempDir('cv-m3-tun-toggle-');
+    const root = makeTempDir('ct-m3-tun-toggle-');
     const paths = resolveAppPaths({ pluginRoot: process.cwd(), dataDir: join(root, 'data'), homeDir: root });
     ensureAppDirs(paths);
 

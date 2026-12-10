@@ -149,7 +149,7 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(root, 'packages/server/dist/server.mjs'), `--plugin-root=${root}`, `--data-dir=${paths.dataDir}`, '--no-autostart'],
-    env: { CLASH_VERGE_UI_HTML: '' },
+    env: { CLASHTOOL_UI_HTML: '' },
     stderr: 'pipe'
   });
   const client = new Client({ name: 'clash-test', version: '1.0.0' });
@@ -158,7 +158,7 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   const { tools } = await client.listTools();
   const visibility = (tool: typeof tools[number]) => (tool._meta?.ui as { visibility?: string[] })?.visibility;
   expect(tools.filter((tool) => visibility(tool)?.includes('model')).map((tool) => tool.name).sort())
-    .toEqual(['clash_get_status', 'open_clash_verge']);
+    .toEqual(['clash_get_status', 'open_clashtool']);
   const appTools = tools.filter((tool) => tool.name.startsWith('app_'));
   const expectedAppTools = Object.values(TOOL_NAMES).filter((name) => name.startsWith('app_'));
   expect(appTools.map(({ name }) => name).sort()).toEqual(expectedAppTools.sort());
@@ -166,11 +166,11 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect(tools.find((tool) => tool.name === TOOL_NAMES.OPEN_UI)?._meta).toMatchObject({
     ui: { resourceUri: UI_RESOURCE_URI, visibility: ['model', 'app'] },
     'com.google.antigravity/ui': { entrypoints: [
-      { type: 'global', title: 'Clash Verge' }, { type: 'aux_pane', title: 'Clash Verge' }
+      { type: 'global', title: 'Clashtool' }, { type: 'aux_pane', title: 'Clashtool' }
     ] }
   });
   expect((await client.listResources()).resources).toEqual([{
-    uri: UI_RESOURCE_URI, name: 'Clash Verge UI', mimeType: UI_RESOURCE_MIME, _meta: { ui: { prefersBorder: false } }
+    uri: UI_RESOURCE_URI, name: 'Clashtool UI', mimeType: UI_RESOURCE_MIME, _meta: { ui: { prefersBorder: false } }
   }]);
   const [resource] = (await client.readResource({ uri: UI_RESOURCE_URI })).contents;
   expect(resource).toMatchObject({ uri: UI_RESOURCE_URI, mimeType: 'text/html;profile=mcp-app', _meta: { ui: { prefersBorder: false } } });
@@ -237,7 +237,7 @@ it('installs the bundle, UI, manifest and logo without vendor assets when reques
   const { stdout } = await exec(process.execPath, ['scripts/install-plugin.mjs', `--target=${target}`, '--skip-vendor'], {
     cwd: root, timeout: 10000
   });
-  expect(stdout).toContain(`Installed Clash Verge to ${target}`);
+  expect(stdout).toContain(`Installed Clashtool to ${target}`);
   for (const [source, destination] of [
     ['packages/server/dist/server.mjs', 'dist/server.mjs'],
     ['packages/ui/dist/index.html', 'dist/ui/index.html'],

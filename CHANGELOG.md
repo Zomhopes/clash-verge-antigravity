@@ -21,6 +21,6 @@
 ## [1.0.0] - 2026-12-10
 
 ### Added
-- Monorepo 架构拆分：`@clash-verge/shared`、`@clash-verge/server`、`@clash-verge/daemon`、`@clash-verge/ui`。
+- Monorepo 架构拆分：`@clashtool/shared`、`@clashtool/server`、`@clashtool/daemon`、`@clashtool/ui`。
 - Antigravity 插件清单（`plugin-manifest/`）、资产准备脚本（`scripts/prepare-assets.mjs`）与安装脚本（`scripts/install-plugin.mjs`）。
 - Mihomo 内核管理、订阅管理、YAML/JS 覆写引擎、节点测速、系统代理、LaunchDaemon 提权守护进程、TUN/DNS、实时遥测面板与 WebDAV 备份。

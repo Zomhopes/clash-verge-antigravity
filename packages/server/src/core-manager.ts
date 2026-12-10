@@ -12,7 +12,7 @@ import {
   type CoreHostingMode,
   type CoreStatus,
   type Settings
-} from '@clash-verge/shared';
+} from '@clashtool/shared';
 import { stringify } from 'yaml';
 import { controllerAddress, MihomoApiClient } from './mihomo-api.js';
 import { ensureAppDirs, ensureGeoAssets, GEO_ASSETS, resolveActiveMihomoBinary, type AppPaths } from './paths.js';

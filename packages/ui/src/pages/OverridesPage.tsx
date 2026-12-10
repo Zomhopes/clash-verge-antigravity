@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Code2, FileCode2, Play, Trash2 } from 'lucide-react';
-import type { OverrideDryRunResult, OverrideItem, OverrideKind } from '@clash-verge/shared';
+import type { OverrideDryRunResult, OverrideItem, OverrideKind } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import {
   Badge, Button, Card, EmptyState, Input, Modal, NoticeBanner, SectionHeader, Select, Switch, Textarea
@@ -151,7 +151,7 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
   }
 
   return (
-    <div className="cv-stack">
+    <div className="ct-stack">
       <Card>
         <SectionHeader
           title={t('overrides.title')}
@@ -167,24 +167,24 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
             </>
           }
         />
-        <div className="cv-muted">{t('overrides.pipelineHint')}</div>
+        <div className="ct-muted">{t('overrides.pipelineHint')}</div>
       </Card>
 
       {!overrides.length ? (
         <EmptyState title={t('overrides.empty')} description={t('overrides.emptyDesc')} />
       ) : (
-        <div className="cv-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,280px),1fr))' }}>
+        <div className="ct-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,280px),1fr))' }}>
           {overrides.map((item) => {
             const boundCount = boundProfileCount(item.id);
             return (
               <Card key={item.id} style={{ minWidth: 0 }}>
-                <div className="cv-stack" style={{ gap: 'var(--cv-space-3)' }}>
-                  <div className="cv-row-between" style={{ alignItems: 'flex-start' }}>
+                <div className="ct-stack" style={{ gap: 'var(--ct-space-3)' }}>
+                  <div className="ct-row-between" style={{ alignItems: 'flex-start' }}>
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <div className="cv-section-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.name}>
+                      <div className="ct-section-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.name}>
                         {item.name}
                       </div>
-                      <div className="cv-row" style={{ marginTop: 6 }}>
+                      <div className="ct-row" style={{ marginTop: 6 }}>
                         <Badge tone={item.kind === 'merge' ? 'info' : 'warning'}>
                           {t(item.kind === 'merge' ? 'overrides.kindMerge' : 'overrides.kindScript')}
                         </Badge>
@@ -203,10 +203,10 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
                       onChange={(enabled) => void toggleEnabled(item, enabled)}
                     />
                   </div>
-                  <div className="cv-muted">
+                  <div className="ct-muted">
                     {t('profiles.updated', { date: new Date(item.updatedAt).toLocaleString(locale) })}
                   </div>
-                  <div className="cv-row">
+                  <div className="ct-row">
                     <Button size="sm" disabled={busy} onClick={() => void openEdit(item)}>
                       {t('app.edit')}
                     </Button>
@@ -238,7 +238,7 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
             </>
           }
         >
-          <form id="override-editor" className="cv-stack" onSubmit={(event) => void handleSave(event)}>
+          <form id="override-editor" className="ct-stack" onSubmit={(event) => void handleSave(event)}>
             {failure && <NoticeBanner tone="danger">{failure}</NoticeBanner>}
             <label>
               {t('overrides.name')}
@@ -248,7 +248,7 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
                 onChange={(event) => setEditor({ ...editor, name: event.currentTarget.value })}
               />
             </label>
-            <div className="cv-grid-2">
+            <div className="ct-grid-2">
               <label>
                 {t('overrides.kind')}
                 <Select
@@ -278,7 +278,7 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
                 </Select>
               </label>
             </div>
-            <div className="cv-row-between">
+            <div className="ct-row-between">
               <span>{t('overrides.enabled')}</span>
               <Switch
                 ariaLabel={t('overrides.enabled')}
@@ -299,7 +299,7 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
               />
             </label>
             {dryRunResult && (
-              <div className="cv-stack" style={{ gap: 'var(--cv-space-2)' }}>
+              <div className="ct-stack" style={{ gap: 'var(--ct-space-2)' }}>
                 <NoticeBanner tone={dryRunResult.valid ? 'success' : 'danger'}>
                   {dryRunResult.valid
                     ? t('overrides.dryRunPass')
@@ -307,14 +307,14 @@ export function OverridesPage({ api, bootstrap, busy, notify, run }: PageProps) 
                 </NoticeBanner>
                 {dryRunResult.consoleLogs.length > 0 && (
                   <div>
-                    <div className="cv-muted" style={{ marginBottom: 4 }}>{t('overrides.consoleLogs')}</div>
-                    <pre className="cv-code-preview">{dryRunResult.consoleLogs.join('\n')}</pre>
+                    <div className="ct-muted" style={{ marginBottom: 4 }}>{t('overrides.consoleLogs')}</div>
+                    <pre className="ct-code-preview">{dryRunResult.consoleLogs.join('\n')}</pre>
                   </div>
                 )}
                 {dryRunResult.mergedYaml && (
                   <div>
-                    <div className="cv-muted" style={{ marginBottom: 4 }}>{t('overrides.synthesizedYaml')}</div>
-                    <pre className="cv-code-preview">{dryRunResult.mergedYaml}</pre>
+                    <div className="ct-muted" style={{ marginBottom: 4 }}>{t('overrides.synthesizedYaml')}</div>
+                    <pre className="ct-code-preview">{dryRunResult.mergedYaml}</pre>
                   </div>
                 )}
               </div>

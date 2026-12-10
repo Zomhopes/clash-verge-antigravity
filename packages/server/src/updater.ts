@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import type { AssetVersionInfo, Settings, UpdateCheckResult } from '@clash-verge/shared';
+import type { AssetVersionInfo, Settings, UpdateCheckResult } from '@clashtool/shared';
 import type { CoreManager } from './core-manager.js';
 import { ensureAppDirs, GEO_ASSETS, resolveActiveMihomoBinary, type AppPaths } from './paths.js';
 import { writeFileAtomic } from './store.js';
@@ -28,7 +28,7 @@ const execFileAsync = promisify(execFile);
 const MIHOMO_RELEASE_API = 'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest';
 const MIHOMO_ALPHA_API = 'https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/Prerelease-Alpha';
 const GEO_RELEASE_API = 'https://api.github.com/repos/MetaCubeX/meta-rules-dat/releases/latest';
-const USER_AGENT = 'clash-verge-antigravity/1.0';
+const USER_AGENT = 'clashtool/1.0';
 const MAX_REDIRECTS = 5;
 
 export interface GitHubReleaseAsset {

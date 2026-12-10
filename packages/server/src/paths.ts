@@ -2,7 +2,7 @@ import { constants, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_WATCHER_LABEL, LAUNCH_AGENT_LABEL } from '@clash-verge/shared';
+import { APP_WATCHER_LABEL, LAUNCH_AGENT_LABEL } from '@clashtool/shared';
 
 export interface AppPaths {
   pluginRoot: string;
@@ -39,7 +39,7 @@ export function resolveAppPaths(options?: { pluginRoot?: string; dataDir?: strin
   const pluginRoot = resolve(options?.pluginRoot ?? cliPath('plugin-root') ?? process.env.PLUGIN_ROOT
     ?? fileURLToPath(new URL('../../../', import.meta.url)));
   const dataDir = resolve(options?.dataDir ?? cliPath('data-dir') ?? process.env.PLUGIN_DATA
-    ?? join(homeDir, '.gemini/config/plugin-data/clash-verge'));
+    ?? join(homeDir, '.gemini/config/plugin-data/clashtool'));
   const vendorDir = join(pluginRoot, 'vendor');
   const vendorMihomo = join(vendorDir, 'mihomo');
   const mihomoWorkDir = join(dataDir, 'mihomo');

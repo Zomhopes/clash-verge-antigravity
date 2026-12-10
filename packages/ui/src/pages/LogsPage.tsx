@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Pause, Play, Trash2 } from 'lucide-react';
-import type { LogEntry, LogLevel } from '@clash-verge/shared';
+import type { LogEntry, LogLevel } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import { Badge, Button, Card, EmptyState, Input, SectionHeader, Select } from '../components/primitives.js';
 import { useI18n } from '../i18n/index.js';
@@ -125,8 +125,8 @@ export function LogsPage({ api, bootstrap, busy, notify, run }: PageProps) {
         }
       />
 
-      <div className="cv-stack" style={{ gap: 'var(--cv-space-3)' }}>
-        <div className="cv-row">
+      <div className="ct-stack" style={{ gap: 'var(--ct-space-3)' }}>
+        <div className="ct-row">
           <Select
             aria-label={t('logs.level')}
             value={level}
@@ -153,10 +153,10 @@ export function LogsPage({ api, bootstrap, busy, notify, run }: PageProps) {
         {!filtered.length ? (
           <EmptyState title={t('logs.empty')} />
         ) : (
-          <div ref={boxRef} className="cv-log-box">
+          <div ref={boxRef} className="ct-log-box">
             {filtered.map((entry) => (
-              <div key={entry.id} className="cv-log-line">
-                <span className="cv-muted" style={{ flexShrink: 0 }}>
+              <div key={entry.id} className="ct-log-line">
+                <span className="ct-muted" style={{ flexShrink: 0 }}>
                   {new Date(entry.ts).toLocaleTimeString(locale)}
                 </span>
                 <Badge tone={levelTone(entry.type)}>{entry.type.toUpperCase()}</Badge>

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import vm from 'node:vm';
-import type { OverrideDryRunResult, OverrideItem, OverrideKind, ProfileItem } from '@clash-verge/shared';
+import type { OverrideDryRunResult, OverrideItem, OverrideKind, ProfileItem } from '@clashtool/shared';
 import { buildRuntimeConfigObject, parseConfigMapping, type OverridePipelineHook } from './config-builder.js';
 import type { CoreManager } from './core-manager.js';
 import type { AppPaths } from './paths.js';

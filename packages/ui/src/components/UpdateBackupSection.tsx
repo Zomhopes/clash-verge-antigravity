@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Cloud, Download, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react';
-import type { BackupEntry, MihomoChannel, Settings, UpdateCheckResult, WebDavConfig } from '@clash-verge/shared';
+import type { BackupEntry, MihomoChannel, Settings, UpdateCheckResult, WebDavConfig } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import { Badge, Button, Card, Input, NoticeBanner, SectionHeader, SegmentedControl } from './primitives.js';
 import { useI18n } from '../i18n/index.js';
@@ -35,13 +35,13 @@ export function UpdateBackupSection({
   const [davUrl, setDavUrl] = useState(settings.webdav.url);
   const [davUser, setDavUser] = useState(settings.webdav.username);
   const [davPass, setDavPass] = useState(settings.webdav.password);
-  const [davDir, setDavDir] = useState(settings.webdav.directory || '/clash-verge-antigravity');
+  const [davDir, setDavDir] = useState(settings.webdav.directory || '/clashtool');
 
   const currentDavConfig = (): WebDavConfig => ({
     url: davUrl.trim(),
     username: davUser.trim(),
     password: davPass,
-    directory: davDir.trim() || '/clash-verge-antigravity'
+    directory: davDir.trim() || '/clashtool'
   });
 
   async function handleCheckUpdates() {
@@ -188,13 +188,13 @@ export function UpdateBackupSection({
           title={t('updates.title')}
           action={
             <Button size="sm" disabled={busy || checking || !!applying} onClick={() => void handleCheckUpdates()}>
-              <RefreshCw size={14} className={checking ? 'cv-spin' : undefined} aria-hidden />
+              <RefreshCw size={14} className={checking ? 'ct-spin' : undefined} aria-hidden />
               {checking ? t('updates.checking') : t('updates.check')}
             </Button>
           }
         />
-        <div className="cv-stack">
-          <div className="cv-row-between">
+        <div className="ct-stack">
+          <div className="ct-row-between">
             <span>{t('updates.channel')}</span>
             <SegmentedControl<MihomoChannel>
               value={settings.mihomoChannel}
@@ -210,8 +210,8 @@ export function UpdateBackupSection({
               {t('updates.daemonReinstallHint')}
             </NoticeBanner>
           ) : null}
-          <div className="cv-row-between">
-            <div className="cv-row">
+          <div className="ct-row-between">
+            <div className="ct-row">
               <strong>Mihomo</strong>
               <Badge>{bootstrap.core.version || checkResult?.mihomo.currentVersion || t('app.unavailable')}</Badge>
               {checkResult?.mihomo.latestVersion ? (
@@ -231,8 +231,8 @@ export function UpdateBackupSection({
               {applying === 'mihomo' ? t('updates.updating') : t('updates.updateMihomo')}
             </Button>
           </div>
-          <div className="cv-row-between">
-            <div className="cv-row">
+          <div className="ct-row-between">
+            <div className="ct-row">
               <strong>{t('home.geo')}</strong>
               <Badge tone={bootstrap.core.geoReady ? 'success' : 'warning'}>
                 {t(bootstrap.core.geoReady ? 'home.geoReady' : 'home.geoMissing')}
@@ -259,10 +259,10 @@ export function UpdateBackupSection({
 
       <Card style={{ minWidth: 0 }}>
         <SectionHeader title={t('backup.title')} />
-        <div className="cv-stack">
-          <div className="cv-row-between">
+        <div className="ct-stack">
+          <div className="ct-row-between">
             <span>{t('backup.localTitle')}</span>
-            <div className="cv-row">
+            <div className="ct-row">
               <Button size="sm" disabled={busy} onClick={() => void handleLocalExport()}>
                 <Download size={14} aria-hidden />
                 {t('backup.export')}
@@ -281,9 +281,9 @@ export function UpdateBackupSection({
             </div>
           </div>
 
-          <form className="cv-stack" onSubmit={(event) => void handleSaveWebDav(event)}>
-            <div className="cv-muted">{t('backup.webdavTitle')}</div>
-            <div className="cv-grid-2" style={grid}>
+          <form className="ct-stack" onSubmit={(event) => void handleSaveWebDav(event)}>
+            <div className="ct-muted">{t('backup.webdavTitle')}</div>
+            <div className="ct-grid-2" style={grid}>
               <label>
                 {t('backup.url')}
                 <Input
@@ -306,7 +306,7 @@ export function UpdateBackupSection({
                 <Input type="password" value={davPass} onChange={(e) => setDavPass(e.currentTarget.value)} />
               </label>
             </div>
-            <div className="cv-row">
+            <div className="ct-row">
               <Button type="submit" size="sm" variant="primary" disabled={busy || davBusy}>
                 {t('backup.saveConfig')}
               </Button>
@@ -319,35 +319,35 @@ export function UpdateBackupSection({
                 {t('backup.upload')}
               </Button>
               <Button size="sm" disabled={busy || davBusy || !davUrl.trim()} onClick={() => void handleWebDavList()}>
-                <RefreshCw size={14} className={davBusy ? 'cv-spin' : undefined} aria-hidden />
+                <RefreshCw size={14} className={davBusy ? 'ct-spin' : undefined} aria-hidden />
                 {t('backup.list')}
               </Button>
             </div>
           </form>
 
           {entries.length > 0 ? (
-            <div className="cv-stack" style={{ gap: 'var(--cv-space-2)' }}>
+            <div className="ct-stack" style={{ gap: 'var(--ct-space-2)' }}>
               {entries.map((entry) => (
                 <div
                   key={entry.name}
-                  className="cv-row-between"
+                  className="ct-row-between"
                   style={{
                     padding: '8px 10px',
-                    borderRadius: 'var(--cv-radius-sm)',
-                    border: '1px solid var(--cv-border)',
-                    background: 'var(--cv-bg)'
+                    borderRadius: 'var(--ct-radius-sm)',
+                    border: '1px solid var(--ct-border)',
+                    background: 'var(--ct-bg)'
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <div className="cv-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div className="ct-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {entry.name}
                     </div>
-                    <div className="cv-muted">
+                    <div className="ct-muted">
                       {formatSize(entry.sizeBytes)}
                       {entry.lastModified ? ` · ${entry.lastModified}` : ''}
                     </div>
                   </div>
-                  <div className="cv-row">
+                  <div className="ct-row">
                     <Button size="sm" disabled={busy || davBusy} onClick={() => void handleWebDavRestore(entry.name)}>
                       <RotateCcw size={13} aria-hidden />
                       {t('backup.restore')}

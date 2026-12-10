@@ -1,14 +1,14 @@
-export const UI_RESOURCE_URI = 'ui://clash-verge/app.html';
+export const UI_RESOURCE_URI = 'ui://clashtool/app.html';
 export const UI_RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const LAUNCH_AGENT_LABEL = 'com.clashtool.mihomo.agent';
 export const APP_WATCHER_LABEL = 'com.clashtool.mihomo.watcher';
 export const LAUNCH_DAEMON_LABEL = 'com.clashtool.mihomo.daemon';
-export const DAEMON_SOCKET_PATH = '/var/run/clash-verge-agy.sock';
-export const DAEMON_SUPPORT_DIR = '/Library/Application Support/clash-verge-agy';
+export const DAEMON_SOCKET_PATH = '/var/run/clashtool-agy.sock';
+export const DAEMON_SUPPORT_DIR = '/Library/Application Support/clashtool-agy';
 
 export const TOOL_NAMES = {
   // Model + App visible (ONLY these 2 tools are exposed to chat AI)
-  OPEN_UI: 'open_clash_verge',
+  OPEN_UI: 'open_clashtool',
   GET_STATUS: 'clash_get_status',
 
   // App-only (strictly hidden from model via visibility: ['app'])
@@ -69,8 +69,8 @@ export const OPEN_UI_META = {
   },
   'com.google.antigravity/ui': {
     entrypoints: [
-      { type: 'global', title: 'Clash Verge' },
-      { type: 'aux_pane', title: 'Clash Verge' }
+      { type: 'global', title: 'Clashtool' },
+      { type: 'aux_pane', title: 'Clashtool' }
     ]
   }
 } as const;

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
 const target = resolve(args.find((arg) => arg.startsWith('--target='))?.slice('--target='.length)
-  || join(homedir(), '.gemini/config/plugins/clash-verge'));
+  || join(homedir(), '.gemini/config/plugins/clashtool'));
 const files = [
   ['packages/server/dist/server.mjs', 'dist/server.mjs'],
   ['packages/daemon/dist/daemon.mjs', 'dist/daemon.mjs'],
@@ -49,7 +49,7 @@ try {
       throw err;
     }
   }
-  console.log(`Installed Clash Verge to ${target}`);
+  console.log(`Installed Clashtool to ${target}`);
   for (const { output, size } of artifacts) console.log(`${output} (${size} bytes)`);
 } catch (error) {
   console.error(error.message);

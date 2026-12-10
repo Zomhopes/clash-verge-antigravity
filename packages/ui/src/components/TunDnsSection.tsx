@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { ShieldCheck, ShieldOff, RefreshCw, Download } from 'lucide-react';
-import type { DnsConfig, Settings, TunConfig } from '@clash-verge/shared';
+import type { DnsConfig, Settings, TunConfig } from '@clashtool/shared';
 import type { PageProps } from '../App.js';
 import { Badge, Button, Card, Input, NoticeBanner, SectionHeader, Select, Switch, Textarea } from './primitives.js';
 import { useI18n } from '../i18n/index.js';
@@ -31,11 +31,11 @@ function ToggleRow({
 }) {
   return (
     <div>
-      <div className="cv-row-between">
+      <div className="ct-row-between">
         <span>{label}</span>
         <Switch ariaLabel={label} checked={checked} disabled={disabled} onChange={onChange} />
       </div>
-      {hint ? <div className="cv-muted">{hint}</div> : null}
+      {hint ? <div className="ct-muted">{hint}</div> : null}
     </div>
   );
 }
@@ -76,7 +76,7 @@ function TunCard({
   return (
     <Card style={{ minWidth: 0 }}>
       <SectionHeader title={t('tun.title')} />
-      <form className="cv-stack" onSubmit={submit}>
+      <form className="ct-stack" onSubmit={submit}>
         <ToggleRow
           label={t('home.tunMode')}
           hint={!daemonRunning ? t('service.needInstallForTun') : undefined}
@@ -84,7 +84,7 @@ function TunCard({
           disabled={busy || (!daemonRunning && !enable)}
           onChange={setEnable}
         />
-        <div className="cv-grid-2" style={grid}>
+        <div className="ct-grid-2" style={grid}>
           <label>
             {t('tun.stack')}
             <Select name="stack" defaultValue={tun.stack}>
@@ -104,7 +104,7 @@ function TunCard({
             <Input name="mtu" type="number" min={1280} max={65535} required defaultValue={tun.mtu} />
           </label>
         </div>
-        <div className="cv-grid-2" style={grid}>
+        <div className="ct-grid-2" style={grid}>
           <ToggleRow label={t('tun.autoRoute')} checked={autoRoute} disabled={busy} onChange={setAutoRoute} />
           <ToggleRow label={t('tun.strictRoute')} checked={strictRoute} disabled={busy} onChange={setStrictRoute} />
           <ToggleRow
@@ -171,11 +171,11 @@ function DnsCard({
   return (
     <Card style={{ minWidth: 0 }}>
       <SectionHeader title={t('dns.title')} />
-      <form className="cv-stack" onSubmit={submit}>
+      <form className="ct-stack" onSubmit={submit}>
         <ToggleRow label={t('dns.override')} checked={override} disabled={busy} onChange={setOverride} />
         {override ? (
           <>
-            <div className="cv-grid-2" style={grid}>
+            <div className="ct-grid-2" style={grid}>
               <ToggleRow label={t('dns.enable')} checked={enable} disabled={busy} onChange={setEnable} />
               <ToggleRow label={t('settings.ipv6')} checked={ipv6} disabled={busy} onChange={setIpv6} />
               <ToggleRow
@@ -185,7 +185,7 @@ function DnsCard({
                 onChange={setFallbackGeoip}
               />
             </div>
-            <div className="cv-grid-2" style={grid}>
+            <div className="ct-grid-2" style={grid}>
               <label>
                 {t('dns.enhancedMode')}
                 <Select name="enhancedMode" defaultValue={dns.enhancedMode}>
@@ -205,7 +205,7 @@ function DnsCard({
                 <Input name="fallbackFilterGeoipCode" defaultValue={dns.fallbackFilterGeoipCode} />
               </label>
             </div>
-            <div className="cv-grid-2" style={grid}>
+            <div className="ct-grid-2" style={grid}>
               <label>
                 {t('dns.defaultNameserver')}
                 <Textarea name="defaultNameserver" defaultValue={dns.defaultNameserver.join('\n')} spellCheck={false} style={{ minHeight: 84 }} />
@@ -280,19 +280,19 @@ export function TunDnsSection({
           subtitle={t('service.description')}
           action={<Badge tone={tone}>{statusLabel}</Badge>}
         />
-        <div className="cv-stack">
-          <div className="cv-grid-2" style={grid}>
-            <div className="cv-row-between">
-              <span className="cv-muted">{t('service.socket')}</span>
-              <code className="cv-mono">{daemon.socketPath}</code>
+        <div className="ct-stack">
+          <div className="ct-grid-2" style={grid}>
+            <div className="ct-row-between">
+              <span className="ct-muted">{t('service.socket')}</span>
+              <code className="ct-mono">{daemon.socketPath}</code>
             </div>
-            <div className="cv-row-between">
-              <span className="cv-muted">{t('service.version')}</span>
-              <span className="cv-mono">{daemon.version || t('app.unavailable')}</span>
+            <div className="ct-row-between">
+              <span className="ct-muted">{t('service.version')}</span>
+              <span className="ct-mono">{daemon.version || t('app.unavailable')}</span>
             </div>
           </div>
           {daemon.error ? <NoticeBanner tone="danger">{daemon.error}</NoticeBanner> : null}
-          <div className="cv-row">
+          <div className="ct-row">
             <Button variant="primary" disabled={busy} onClick={() => void install()}>
               {daemon.installed ? <RefreshCw size={14} aria-hidden /> : <Download size={14} aria-hidden />}
               {daemon.installed ? t('service.reinstall') : t('service.install')}

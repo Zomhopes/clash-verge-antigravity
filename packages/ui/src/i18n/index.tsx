@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useMemo } from 'react';
-import type { UiLanguage } from '@clash-verge/shared';
+import type { UiLanguage } from '@clashtool/shared';
 import { zhCN, type TranslationKey } from './zh-CN.js';
 import { enUS } from './en-US.js';
 
