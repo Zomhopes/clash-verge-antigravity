@@ -19,7 +19,7 @@
   },
   "scripts": {
     "prepare:assets": "node scripts/prepare-assets.mjs",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm build:shared && pnpm -r typecheck",
     "test": "vitest run",
     "build:shared": "pnpm --filter @clash-verge/shared build",
     "build:server": "pnpm --filter @clash-verge/server build",

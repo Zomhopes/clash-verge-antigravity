@@ -13,6 +13,6 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc"
+    "build": "tsc --build --force"
   }
 }
