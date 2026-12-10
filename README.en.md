@@ -2,6 +2,8 @@
 
 [简体中文](./README.md) | [English](./README.en.md)
 
+> This is an independent, unofficial community plugin and is not affiliated with, endorsed by, or sponsored by Google, Antigravity, or the upstream Clash Verge project.
+
 A self-contained **Mihomo (Clash.Meta)** proxy manager plugin built directly into **Antigravity**. It ships its own proxy core and a full-featured MCP App sidebar UI, with native macOS `NSWorkspace` 0ms lifecycle hooks that start and stop the proxy automatically with Antigravity—so you no longer need to launch an external proxy client manually before opening the app.
 
 ## Key Features
@@ -136,6 +138,17 @@ Issues and Pull Requests are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTI
 
 Because this project manages a local proxy core, macOS system proxy settings, a privileged LaunchDaemon, TUN/DNS networking, and subscription/WebDAV credentials, please report security vulnerabilities privately as described in [SECURITY.md](./SECURITY.md) rather than opening a public issue.
 
+## Disclaimer
+
+- **Unofficial & Trademark Notice**: This project is an independent third-party community plugin and is not affiliated with, endorsed by, or sponsored by Google, Antigravity, or the original Clash Verge / Clash Verge Rev projects. All product names, logos, and trademarks belong to their respective owners.
+- **Compliance & Acceptable Use**: This software is provided solely as a local network proxy management and debugging tool. It does not bundle, provide, or endorse any proxy nodes or subscription services. You are solely responsible for ensuring that your use complies with all applicable local laws and regulations as well as the Terms of Service of Google, Antigravity, and any third-party services (including regional availability and anti-abuse policies). Any account restrictions, service interruptions, or legal consequences arising from misuse are solely the user's responsibility.
+- **System Privileges & No Warranty**: This plugin interacts with macOS background services (`LaunchAgent`), system proxy settings, an optional privileged `LaunchDaemon` (for TUN mode and passwordless proxy switching), and user-supplied YAML/JavaScript overrides. Only import subscriptions and override scripts from sources you trust. The software is provided "AS IS", without warranty of any kind, express or implied; the authors and contributors shall not be liable for any direct or indirect damages arising from its use.
+
 ## License
 
-Released under the [MIT License](./LICENSE).
+The source code in this repository is released under the [MIT License](./LICENSE).
+
+Third-party components downloaded via `pnpm prepare:assets` or bundled in pre-packaged Releases remain subject to their respective upstream licenses, including:
+
+- **[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)**: Licensed under **GPL-3.0**; see the upstream repository for full source code and license text.
+- **[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)**: GeoIP / GeoSite data files, subject to the upstream repository's license.

@@ -2,6 +2,8 @@
 
 [简体中文](./README.md) | [English](./README.en.md)
 
+> 本项目为独立的第三方开源社区插件，与 Google、Antigravity 及 Clash Verge 原项目无官方关联。
+
 内置于 Antigravity 的全功能 Mihomo（Clash.Meta）代理管理插件：自带内核与侧边栏 MCP App 图形界面，支持随 Antigravity 原生 0ms 自动随动启停，无需每次打开 Antigravity 前手动开启外部代理客户端。
 
 ## 核心特性
@@ -136,6 +138,17 @@ node ~/.gemini/config/plugins/clash-verge/dist/server.mjs --install-watcher \
 
 如发现涉及权限提升、代理配置泄漏或凭据处理的安全问题，请参考 [SECURITY.md](./SECURITY.md) 进行私密披露，切勿直接在公开 Issue 中披露细节。
 
+## 免责声明
+
+- **非官方与商标声明**：本项目为独立的第三方开源社区插件，与 Google、Antigravity 以及 Clash Verge / Clash Verge Rev 原项目无任何官方隶属、赞助或背书关系。文档中提及的所有产品名称、标识与商标均归各自权利人所有。
+- **合规与合法使用**：本项目仅作为本地网络代理配置与调试管理工具，不内置、不提供、也不推荐任何代理节点或订阅服务。用户须自行确保其使用行为遵守所在国家/地区的法律法规，以及 Google、Antigravity 与其他第三方服务的服务条款（包括但不限于地域可用性及反滥用政策）。因违反相关法律法规或第三方服务条款导致的账号受限、服务中断或其他后果，均由用户自行承担。
+- **系统权限与使用风险**：本插件涉及 macOS 后台随动进程（`LaunchAgent`）、系统代理设置、可选的管理员特权守护进程（`LaunchDaemon` / TUN 模式）以及用户自定义的 YAML/JS 覆写脚本。请仅导入可信来源的订阅与覆写脚本。本软件按“现状（AS IS）”提供，不附带任何明示或暗示的担保；作者及贡献者不对因使用本软件造成的任何直接或间接损失承担责任。
+
 ## 开源协议
 
-本项目基于 [MIT License](./LICENSE) 开源。
+本项目源代码基于 [MIT License](./LICENSE) 开源。
+
+通过 `pnpm prepare:assets` 下载或随预打包 Release 一同分发的第三方组件遵循其各自原开源协议，包括但不限于：
+
+- **[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)**：遵循 **GPL-3.0** 协议，源代码与完整许可文本请见上游仓库。
+- **[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)**：GeoIP / GeoSite 数据文件，遵循上游仓库对应许可协议。
