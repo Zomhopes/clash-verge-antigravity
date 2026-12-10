@@ -41,14 +41,14 @@ This project is organized as a `pnpm` monorepo:
 
 - **OS**: macOS (Apple Silicon or Intel; system proxy, LaunchDaemon, and `NSWorkspace` App Watcher target macOS)
 - **Node.js**: `>= 22.0.0` (matches `.nvmrc`)
-- **Package Manager**: `pnpm >= 9.0.0`
+- **Package Manager**: `pnpm >= 9.0.0` (only required when building from source)
 - **Host Application**: Antigravity installed locally
 
 ## Installation
 
 ### Option 1: Download & Drag-and-Drop Install (Recommended, No Build Required)
 
-Best for most users—no Node.js or build tools required:
+Best for most users—no `pnpm` or manual build required (only **Node.js >= 22** is needed locally):
 
 1. **Download the pre-packaged plugin**: Go to the **GitHub Releases** page and download the archive matching your Mac architecture, then unzip it:
    - Apple Silicon (M1 / M2 / M3 / M4): `clashtool-v*-darwin-arm64.zip`

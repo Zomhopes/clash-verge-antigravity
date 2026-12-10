@@ -41,14 +41,14 @@
 
 - **操作系统**：macOS（Apple Silicon / Intel；系统代理、LaunchDaemon 与 `NSWorkspace` 随动监听面向 macOS）
 - **Node.js**：`>= 22.0.0`（可配合 `.nvmrc` 使用）
-- **包管理器**：`pnpm >= 9.0.0`
+- **包管理器**：`pnpm >= 9.0.0`（仅从源码构建需要）
 - **宿主应用**：已安装 Antigravity
 
 ## 安装教程
 
 ### 方式一：直接下载插件包拖入安装（推荐，无需编译）
 
-适合绝大多数用户，无需安装 Node.js 或手动编译：
+适合绝大多数用户，无需安装 `pnpm` 或手动编译（仅需本机已安装 **Node.js >= 22**）：
 
 1. **下载预打包插件**：前往本仓库的 **GitHub Releases** 页面，下载对应你 Mac 芯片架构的完整插件包并解压：
    - Apple Silicon（M1 / M2 / M3 / M4）：`clashtool-v*-darwin-arm64.zip`
