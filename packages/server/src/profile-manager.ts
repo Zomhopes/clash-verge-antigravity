@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import type { CoreStatus, ProfileItem, SubscriptionUserInfo } from '@clash-verge/shared';
@@ -82,16 +83,39 @@ export class ProfileManager {
     return join(this.paths.profilesDir, basename(item.file));
   }
 
+  private parseRedirectUrl(location: string, base: URL): URL {
+    let next: URL;
+    try {
+      next = new URL(location, base);
+    } catch {
+      throw new Error(`Invalid redirect location: ${location}`);
+    }
+    if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+      throw new Error(`Blocked redirect to unsupported protocol: ${next.protocol}`);
+    }
+    return next;
+  }
+
   private fetchDirectNode(
     targetUrl: URL, userAgent: string, allowInsecure: boolean, redirectsLeft = 5
   ): Promise<{ status: number; headers: Headers; body: string }> {
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Subscription request timed out')), 15000);
+      let settled = false;
+      const cleanups: Array<() => void> = [];
       const finish = (err: Error | null, res?: { status: number; headers: Headers; body: string }) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeout);
-        if (err) reject(err);
-        else resolve(res!);
+        if (err) {
+          for (const cleanup of cleanups) {
+            try { cleanup(); } catch {}
+          }
+          reject(err);
+        } else {
+          resolve(res!);
+        }
       };
+      const timeout = setTimeout(() => finish(new Error('Subscription request timed out')), 15000);
       const reqFn = targetUrl.protocol === 'https:' ? httpsRequest : httpRequest;
       const req = reqFn(targetUrl, {
         method: 'GET',
@@ -103,8 +127,15 @@ export class ProfileManager {
         if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
           res.resume();
           clearTimeout(timeout);
-          this.fetchDirectNode(new URL(location, targetUrl), userAgent, allowInsecure, redirectsLeft - 1)
-            .then(resolve, reject);
+          let nextUrl: URL;
+          try {
+            nextUrl = this.parseRedirectUrl(location, targetUrl);
+          } catch (e) {
+            finish(e instanceof Error ? e : new Error(String(e)));
+            return;
+          }
+          this.fetchDirectNode(nextUrl, userAgent, allowInsecure, redirectsLeft - 1)
+            .then((next) => finish(null, next), (err: unknown) => finish(err instanceof Error ? err : new Error(String(err))));
           return;
         }
         const chunks: Buffer[] = [];
@@ -119,6 +150,7 @@ export class ProfileManager {
         });
         res.on('error', (e) => finish(e));
       });
+      cleanups.push(() => req.destroy());
       req.on('error', (e) => finish(e));
       req.end();
     });
@@ -128,20 +160,37 @@ export class ProfileManager {
     targetUrl: URL, proxyPort: number, userAgent: string, allowInsecure: boolean, redirectsLeft = 5
   ): Promise<{ status: number; headers: Headers; body: string }> {
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Subscription proxy request timed out')), 15000);
+      let settled = false;
+      const cleanups: Array<() => void> = [];
       const finish = (err: Error | null, res?: { status: number; headers: Headers; body: string }) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeout);
-        if (err) reject(err);
-        else resolve(res!);
+        if (err) {
+          for (const cleanup of cleanups) {
+            try { cleanup(); } catch {}
+          }
+          reject(err);
+        } else {
+          resolve(res!);
+        }
       };
+      const timeout = setTimeout(() => finish(new Error('Subscription proxy request timed out')), 15000);
       const collect = (res: import('node:http').IncomingMessage) => {
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
           res.resume();
           clearTimeout(timeout);
-          this.fetchViaLocalProxy(new URL(location, targetUrl), proxyPort, userAgent, allowInsecure, redirectsLeft - 1)
-            .then(resolve, reject);
+          let nextUrl: URL;
+          try {
+            nextUrl = this.parseRedirectUrl(location, targetUrl);
+          } catch (e) {
+            finish(e instanceof Error ? e : new Error(String(e)));
+            return;
+          }
+          this.fetchViaLocalProxy(nextUrl, proxyPort, userAgent, allowInsecure, redirectsLeft - 1)
+            .then((next) => finish(null, next), (err: unknown) => finish(err instanceof Error ? err : new Error(String(err))));
           return;
         }
         const chunks: Buffer[] = [];
@@ -159,33 +208,51 @@ export class ProfileManager {
       if (targetUrl.protocol === 'http:') {
         const req = httpRequest({
           host: '127.0.0.1', port: proxyPort, method: 'GET', path: targetUrl.href,
-          headers: { Host: targetUrl.host, 'User-Agent': userAgent }
+          headers: { Host: targetUrl.host, 'User-Agent': userAgent, Connection: 'close' }
         }, collect);
+        cleanups.push(() => req.destroy());
         req.on('error', (e) => finish(e));
         req.end();
         return;
       }
       const targetPort = Number(targetUrl.port) || 443;
+      const rawHost = targetUrl.hostname.replace(/^\[|\]$/g, '');
       const connectReq = httpRequest({
         host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `${targetUrl.hostname}:${targetPort}`
       });
+      cleanups.push(() => connectReq.destroy());
       connectReq.on('connect', (res, socket) => {
+        cleanups.push(() => socket.destroy());
+        socket.on('error', (e) => finish(e));
         if (res.statusCode !== 200) {
           socket.destroy();
           finish(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
           return;
         }
-        const tlsSocket = tlsConnect({
-          socket, servername: targetUrl.hostname, rejectUnauthorized: !allowInsecure
-        });
-        const req = httpsRequest({
-          host: targetUrl.hostname, port: targetPort, method: 'GET',
-          path: `${targetUrl.pathname}${targetUrl.search}`,
-          headers: { Host: targetUrl.host, 'User-Agent': userAgent, Connection: 'close' },
-          createConnection: () => tlsSocket
-        }, collect);
-        req.on('error', (e) => finish(e));
-        req.end();
+        try {
+          const tlsSocket = tlsConnect({
+            socket,
+            ...(isIP(rawHost) === 0 ? { servername: rawHost } : { host: rawHost }),
+            rejectUnauthorized: !allowInsecure
+          });
+          cleanups.push(() => tlsSocket.destroy());
+          tlsSocket.on('error', (e) => finish(e));
+          const req = httpsRequest({
+            host: rawHost, port: targetPort, method: 'GET',
+            path: `${targetUrl.pathname}${targetUrl.search}`,
+            headers: { Host: targetUrl.host, 'User-Agent': userAgent, Connection: 'close' },
+            createConnection: () => tlsSocket
+          }, collect);
+          cleanups.push(() => req.destroy());
+          req.on('error', (e) => {
+            tlsSocket.destroy();
+            finish(e);
+          });
+          req.end();
+        } catch (err) {
+          socket.destroy();
+          finish(err instanceof Error ? err : new Error(String(err)));
+        }
       });
       connectReq.on('error', (e) => finish(e));
       connectReq.end();
@@ -221,9 +288,6 @@ export class ProfileManager {
       content = await response.text();
     }
     if (status < 200 || status >= 300) throw new Error(`Subscription request failed with HTTP ${status}`);
-    if (headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/html') {
-      throw new Error('Subscription returned HTML instead of Clash YAML');
-    }
     validateProfile(content);
     return {
       content, name: subscriptionFilename(headers.get('content-disposition')) || endpoint.hostname,
@@ -336,7 +400,13 @@ export class ProfileManager {
       const remote = await this.fetchProfile(item.url, item.userAgent, item.useProxyForUpdate, item.allowInsecure);
       if (this.list().activeProfileId === id) await this.apply(remote.content, item);
       writeFileAtomic(this.file(item), remote.content);
-      const next = { ...this.profile(id), updatedAt: Date.now(), userInfo: remote.userInfo, homeUrl: remote.homeUrl };
+      const prev = this.profile(id);
+      const next = {
+        ...prev,
+        updatedAt: Date.now(),
+        userInfo: remote.userInfo ?? prev.userInfo,
+        homeUrl: remote.homeUrl ?? prev.homeUrl
+      };
       const state = this.list();
       this.store.saveProfiles({ ...state, items: state.items.map((profile) => profile.id === id ? next : profile) });
       return next;

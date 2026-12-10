@@ -145,13 +145,17 @@ function DnsCard({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!override) {
+      void save({ dns: { ...dns, override: false } });
+      return;
+    }
     const fields = new FormData(event.currentTarget);
     const rawYaml = String(fields.get('rawYaml') ?? '').trim();
     const next: DnsConfig = {
       override,
       enable,
       ipv6,
-      enhancedMode: String(fields.get('enhancedMode')) as DnsConfig['enhancedMode'],
+      enhancedMode: (String(fields.get('enhancedMode') ?? dns.enhancedMode) || dns.enhancedMode) as DnsConfig['enhancedMode'],
       fakeIpRange: String(fields.get('fakeIpRange') ?? '').trim() || '198.18.0.1/16',
       fakeIpFilter: splitLines(fields.get('fakeIpFilter')),
       defaultNameserver: splitLines(fields.get('defaultNameserver')),

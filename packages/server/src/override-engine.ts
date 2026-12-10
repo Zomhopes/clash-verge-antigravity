@@ -195,7 +195,7 @@ export class OverrideEngine {
       if (content.trim()) parseConfigMapping(content, 'Merge override');
       return;
     }
-    new vm.Script(content, { filename: 'clash-override-check.js' });
+    new vm.Script(`"use strict";\n${content}`, { filename: 'clash-override-check.js' });
   }
 
   save(input: SaveOverrideInput): OverrideItem {
@@ -311,10 +311,13 @@ export class OverrideEngine {
       const consoleLogs: string[] = [];
       const profileName = profile?.name ?? 'Default';
 
+      const appliedGlobalIds = new Set<string>();
+
       // 1. Global Merge overrides
       for (const item of items) {
         if (item.scope === 'global' && item.enabled && item.kind === 'merge') {
           current = applyMerge(current, item);
+          appliedGlobalIds.add(item.id);
         }
       }
 
@@ -322,12 +325,13 @@ export class OverrideEngine {
       for (const item of items) {
         if (item.scope === 'global' && item.enabled && item.kind === 'script') {
           current = applyScript(current, item, profileName, consoleLogs);
+          appliedGlobalIds.add(item.id);
         }
       }
 
       // 3. Profile-bound Merge override
       const mergeId = forcedProfileDraft?.kind === 'merge' ? forcedProfileDraft.id : profile?.mergeOverrideId;
-      if (mergeId) {
+      if (mergeId && !appliedGlobalIds.has(mergeId)) {
         const mergeItem = items.find((entry) => entry.id === mergeId && entry.kind === 'merge');
         if (mergeItem && (mergeItem.enabled || forcedProfileDraft?.id === mergeId)) {
           current = applyMerge(current, mergeItem);
@@ -336,7 +340,7 @@ export class OverrideEngine {
 
       // 4. Profile-bound JS Script override
       const scriptId = forcedProfileDraft?.kind === 'script' ? forcedProfileDraft.id : profile?.scriptOverrideId;
-      if (scriptId) {
+      if (scriptId && !appliedGlobalIds.has(scriptId)) {
         const scriptItem = items.find((entry) => entry.id === scriptId && entry.kind === 'script');
         if (scriptItem && (scriptItem.enabled || forcedProfileDraft?.id === scriptId)) {
           current = applyScript(current, scriptItem, profileName, consoleLogs);

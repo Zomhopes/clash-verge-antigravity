@@ -1,6 +1,7 @@
 export const UI_RESOURCE_URI = 'ui://clash-verge/app.html';
 export const UI_RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const LAUNCH_AGENT_LABEL = 'com.clashtool.mihomo.agent';
+export const APP_WATCHER_LABEL = 'com.clashtool.mihomo.watcher';
 export const LAUNCH_DAEMON_LABEL = 'com.clashtool.mihomo.daemon';
 export const DAEMON_SOCKET_PATH = '/var/run/clash-verge-agy.sock';
 export const DAEMON_SUPPORT_DIR = '/Library/Application Support/clash-verge-agy';

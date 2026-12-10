@@ -2,7 +2,7 @@ import { constants, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LAUNCH_AGENT_LABEL } from '@clash-verge/shared';
+import { APP_WATCHER_LABEL, LAUNCH_AGENT_LABEL } from '@clash-verge/shared';
 
 export interface AppPaths {
   pluginRoot: string;
@@ -18,8 +18,11 @@ export interface AppPaths {
   runtimeConfigFile: string;
   runtimeCandidateFile: string;
   runtimeLockFile: string;
+  instancesDir: string;
   mihomoBinary: string;
   launchAgentPlist: string;
+  watcherPlist: string;
+  watcherLog: string;
   mihomoStdoutLog: string;
   mihomoStderrLog: string;
 }
@@ -50,8 +53,11 @@ export function resolveAppPaths(options?: { pluginRoot?: string; dataDir?: strin
     runtimeConfigFile: join(mihomoWorkDir, 'runtime.yaml'),
     runtimeCandidateFile: join(mihomoWorkDir, 'runtime.candidate.yaml'),
     runtimeLockFile: join(dataDir, 'runtime.lock.json'),
+    instancesDir: join(dataDir, 'instances'),
     mihomoBinary: resolveActiveMihomoBinary({ dataDir, vendorMihomo }),
     launchAgentPlist: join(homeDir, 'Library/LaunchAgents', `${LAUNCH_AGENT_LABEL}.plist`),
+    watcherPlist: join(homeDir, 'Library/LaunchAgents', `${APP_WATCHER_LABEL}.plist`),
+    watcherLog: join(mihomoWorkDir, 'watcher.log'),
     mihomoStdoutLog: join(mihomoWorkDir, 'mihomo.stdout.log'),
     mihomoStderrLog: join(mihomoWorkDir, 'mihomo.stderr.log')
   };
@@ -63,7 +69,7 @@ export function resolveActiveMihomoBinary(paths: Pick<AppPaths, 'dataDir' | 'ven
 }
 
 export function ensureAppDirs(paths: AppPaths): void {
-  for (const dir of [paths.profilesDir, paths.overridesDir, paths.mihomoWorkDir]) {
+  for (const dir of [paths.profilesDir, paths.overridesDir, paths.mihomoWorkDir, paths.instancesDir]) {
     mkdirSync(dir, { recursive: true });
   }
 }

@@ -133,6 +133,7 @@ export function LogsPage({ api, bootstrap, busy, notify, run }: PageProps) {
             onChange={(event) => {
               const nextLevel = event.currentTarget.value as LogLevel;
               setLevel(nextLevel);
+              setLogs([]);
               lastLogIdRef.current = 0;
             }}
             style={{ width: 'auto' }}

@@ -95,8 +95,8 @@ export function ProfilesPage({ api, bootstrap, busy, notify, run }: PageProps) {
   }
   const profile = dialog && 'profile' in dialog ? dialog.profile : undefined;
   const remoteFields = dialog?.kind === 'remote' || (dialog?.kind === 'meta' && profile?.type === 'remote');
-  const mergeOverrides = bootstrap.overrides.filter((item) => item.kind === 'merge');
-  const scriptOverrides = bootstrap.overrides.filter((item) => item.kind === 'script');
+  const mergeOverrides = bootstrap.overrides.filter((item) => item.kind === 'merge' && (item.scope === 'profile' || item.id === profile?.mergeOverrideId));
+  const scriptOverrides = bootstrap.overrides.filter((item) => item.kind === 'script' && (item.scope === 'profile' || item.id === profile?.scriptOverrideId));
   const overrideNameById = new Map(bootstrap.overrides.map((item) => [item.id, item.name]));
   return <div className="cv-stack">
     <div className="cv-row">

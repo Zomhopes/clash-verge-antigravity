@@ -7,6 +7,7 @@ import type {
   TrafficPoint
 } from '@clash-verge/shared';
 import WebSocket from 'ws';
+import { isTcpPortListening } from './core-manager.js';
 import { controllerAddress } from './mihomo-api.js';
 
 const MAX_TRAFFIC_HISTORY = 60;
@@ -88,11 +89,21 @@ function httpProbe(
       const statusCode = res.statusCode ?? 0;
       const location = res.headers.location;
       if (location && [301, 302, 303, 307, 308].includes(statusCode) && redirectsLeft > 0) {
-        res.resume();
+        res.destroy();
         clearTimeout(timer);
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, targetUrl);
+          if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+            throw new Error(`Unsupported redirect protocol: ${nextUrl.protocol}`);
+          }
+        } catch (err) {
+          finish(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
         const elapsed = Date.now() - startedAt;
         const remaining = Math.max(500, options.timeoutMs - elapsed);
-        httpProbe(new URL(location, targetUrl), {
+        httpProbe(nextUrl, {
           ...options, timeoutMs: remaining, redirectsLeft: redirectsLeft - 1
         }).then(
           (next) => finish(null, { ...next, delayMs: Date.now() - startedAt }),
@@ -102,8 +113,12 @@ function httpProbe(
       }
 
       if (!options.readBody) {
-        res.resume();
-        finish(null, { statusCode, body: '', delayMs: Date.now() - startedAt });
+        const delayMs = Date.now() - startedAt;
+        res.destroy();
+        for (const cleanup of cleanups) {
+          try { cleanup(); } catch {}
+        }
+        finish(null, { statusCode, body: '', delayMs });
         return;
       }
 
@@ -476,7 +491,7 @@ export class TelemetryHub {
             id: site.id,
             name: site.name,
             url: site.url,
-            ok: probe.statusCode >= 200 && probe.statusCode < 400,
+            ok: probe.statusCode >= 200 && probe.statusCode < 500,
             statusCode: probe.statusCode,
             delayMs: probe.delayMs,
             testedAt
@@ -506,7 +521,12 @@ export class TelemetryHub {
     const timeoutMs = options?.timeoutMs ?? 8000;
     const errors: string[] = [];
 
-    for (const viaProxy of [true, false]) {
+    const proxyReady = settings.mixedPort > 0
+      ? await isTcpPortListening('127.0.0.1', settings.mixedPort, 300)
+      : false;
+    const modes = proxyReady ? [true, false] : [false];
+
+    for (const viaProxy of modes) {
       for (const providerUrl of providers) {
         try {
           const probe = await httpProbe(new URL(providerUrl), {

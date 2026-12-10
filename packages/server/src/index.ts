@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  APP_ONLY_META, OPEN_UI_META, TOOL_NAMES as T, UI_RESOURCE_MIME, UI_RESOURCE_URI,
+  APP_ONLY_META, LAUNCH_DAEMON_LABEL, OPEN_UI_META, TOOL_NAMES as T, UI_RESOURCE_MIME, UI_RESOURCE_URI,
   type BootstrapPayload, type PublicStatusSummary, type Settings, type ToolName
 } from '@clash-verge/shared';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -12,13 +14,14 @@ import {
   type Tool
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
+import { findAntigravityPids, installAppWatcher, runAppWatcherLoop, uninstallAppWatcher } from './app-watcher.js';
 import { BackupManager } from './backup.js';
 import { applyRuntimeConfig } from './config-builder.js';
 import { CoreManager } from './core-manager.js';
 import { DaemonClient } from './daemon-client.js';
 import { formatProxiesPayload, MihomoApiClient } from './mihomo-api.js';
 import { OverrideEngine } from './override-engine.js';
-import { resolveAppPaths } from './paths.js';
+import { resolveAppPaths, type AppPaths } from './paths.js';
 import { ProfileManager } from './profile-manager.js';
 import { PluginStore } from './store.js';
 import { buildTerminalProxyCommand, SysProxyManager } from './sysproxy.js';
@@ -27,6 +30,11 @@ import { AssetUpdater } from './updater.js';
 
 const text = z.string();
 const name = text.min(1);
+const httpUrl = z.url().refine((u) => /^https?:\/\//i.test(u), 'URL must use http or https');
+const safeHost = name.refine(
+  (h) => !/\s/.test(h) && !h.startsWith('-') && !h.includes('://') && /^[a-zA-Z0-9.:\[\]-]+$/.test(h),
+  'Invalid host'
+);
 const flag = z.boolean();
 const strings = z.array(text);
 const port = z.number().int().min(0).max(65535);
@@ -35,26 +43,28 @@ const timeout = z.number().int().min(1).max(120000);
 const empty = z.object({});
 const id = z.object({ id: name });
 const sysProxyPatch = z.object({
-  enable: flag, guard: flag, guardIntervalSec: z.number().int().positive(), bypass: strings, host: name
+  enable: flag, guard: flag, guardIntervalSec: z.number().int().positive(), bypass: strings, host: safeHost
 }).partial();
 const remoteOptions = z.object({
   name, userAgent: text, updateIntervalHours: z.number().nonnegative(), useProxyForUpdate: flag, allowInsecure: flag
 }).partial();
 const profilePatch = remoteOptions.extend({
-  url: z.url().optional(), mergeOverrideId: text.optional(), scriptOverrideId: text.optional()
+  url: httpUrl.optional(), mergeOverrideId: text.optional(), scriptOverrideId: text.optional()
 });
 const optionalPort = port.nullable();
 const webdavPatch = z.object({ url: text, username: text, password: text, directory: text }).partial();
 const settingsPatch = z.object({
   language: z.enum(['auto', 'zh-CN', 'en-US']), mode, mixedPort: port.min(1), httpPort: optionalPort, socksPort: optionalPort,
-  controllerHost: name, controllerPort: port.min(1), controllerSecret: text,
+  controllerHost: safeHost, controllerPort: port.min(1), controllerSecret: text,
   allowLan: flag, ipv6: flag, unifiedDelay: flag, tcpConcurrent: flag, geodataMode: flag,
   findProcessMode: z.enum(['strict', 'always', 'off']), logLevel: z.enum(['debug', 'info', 'warning', 'error', 'silent']),
-  silentDaemon: flag, stopCoreOnExit: flag, defaultLatencyTestUrl: z.url(), defaultLatencyTimeoutMs: timeout,
+  silentDaemon: flag, stopCoreOnExit: flag, defaultLatencyTestUrl: httpUrl, defaultLatencyTimeoutMs: timeout,
   mihomoChannel: z.enum(['release', 'alpha']), sysProxy: sysProxyPatch,
   tun: z.object({
-    enable: flag, stack: z.enum(['gvisor', 'system', 'mixed']), device: text, autoRoute: flag,
-    strictRoute: flag, autoDetectInterface: flag, dnsHijack: strings, mtu: z.number().int().positive()
+    enable: flag, stack: z.enum(['gvisor', 'system', 'mixed']),
+    device: text.refine((d) => d === '' || process.platform !== 'darwin' || /^utun\d*$/.test(d), 'macOS TUN device must be utun[0-9]* or empty'),
+    autoRoute: flag, strictRoute: flag, autoDetectInterface: flag, dnsHijack: strings,
+    mtu: z.number().int().min(1280).max(65535)
   }).partial(),
   dns: z.object({
     override: flag, enable: flag, ipv6: flag, enhancedMode: z.enum(['fake-ip', 'redir-host']), fakeIpRange: text,
@@ -63,23 +73,42 @@ const settingsPatch = z.object({
   }).partial(),
   webdav: webdavPatch,
   selectedNodes: z.record(text, text),
-  testSites: z.array(z.object({ id: name, name, url: z.url(), builtin: flag.optional() }))
+  testSites: z.array(z.object({ id: name, name, url: httpUrl, builtin: flag.optional() }))
 }).partial();
 
 const uiMeta = { ui: { prefersBorder: false } };
-const delayOptions = z.object({ url: z.url().optional(), timeoutMs: timeout.optional() });
+const delayOptions = z.object({ url: httpUrl.optional(), timeoutMs: timeout.optional() });
+
+function assertDistinctPorts(settings: Settings): void {
+  const entries: Array<[string, number]> = [
+    ['Mixed port', settings.mixedPort],
+    ['Controller port', settings.controllerPort]
+  ];
+  if (settings.httpPort !== undefined) entries.push(['HTTP port', settings.httpPort]);
+  if (settings.socksPort !== undefined) entries.push(['SOCKS port', settings.socksPort]);
+  const seen = new Map<number, string>();
+  for (const [label, value] of entries) {
+    const existing = seen.get(value);
+    if (existing) {
+      throw new Error(`Port conflict: ${label} and ${existing} cannot both use port ${value}`);
+    }
+    seen.set(value, label);
+  }
+}
 
 export function createClashVergeServer(options?: {
   pluginRoot?: string; dataDir?: string; homeDir?: string; autoStartCore?: boolean;
 }): Server {
   const paths = resolveAppPaths(options);
   const store = new PluginStore(paths);
+  const instanceId = `${process.pid}-${randomBytes(6).toString('hex')}`;
+  try { store.registerInstance(instanceId); } catch {}
   const daemon = new DaemonClient(paths);
   const core = new CoreManager(paths, { daemonDelegate: daemon });
   const overrides = new OverrideEngine(paths, store, core);
   const overrideHook = overrides.createHook();
   const profiles = new ProfileManager(paths, store, core, { overrideHook });
-  const sysProxy = new SysProxyManager(undefined, daemon);
+  const sysProxy = new SysProxyManager(undefined, daemon, store);
   const updater = new AssetUpdater(paths, core);
   const backup = new BackupManager(paths, store);
   const getControllerEndpoint = () => {
@@ -91,6 +120,13 @@ export function createClashVergeServer(options?: {
   const server = new Server({ name: 'clash-verge', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } });
   const tools = new Map<string, { definition: Tool; call: (args: unknown) => object | Promise<object> }>();
   let autoStartPromise: Promise<void> = Promise.resolve();
+  const autoStartEnabled = options?.autoStartCore !== false;
+  const shouldManageWatcher = isDirectRun && autoStartEnabled;
+  const syncWatcherState = (silentDaemon: boolean) => {
+    if (!shouldManageWatcher) return;
+    if (silentDaemon) void uninstallAppWatcher(paths).catch(reportError);
+    else void installAppWatcher(paths, fileURLToPath(import.meta.url)).catch(reportError);
+  };
   let disposed = false;
 
   function register<S extends z.ZodObject>(
@@ -108,7 +144,37 @@ export function createClashVergeServer(options?: {
     });
   }
 
+  async function awaitAutoStart(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        autoStartPromise,
+        new Promise<void>((resolveWait) => {
+          timer = setTimeout(resolveWait, 10_000);
+          timer.unref();
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function syncActiveRuntimeConfig(targetSettings: Settings) {
+    const { items, activeProfileId } = profiles.list();
+    const profile = items.find((item) => item.id === activeProfileId) ?? null;
+    return applyRuntimeConfig(
+      paths, core, targetSettings, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
+    );
+  }
+
+  async function restoreSelectedNodes(settings: Settings): Promise<void> {
+    const entries = Object.entries(settings.selectedNodes);
+    if (!entries.length) return;
+    await Promise.allSettled(entries.map(([group, node]) => api.selectProxy(group, node)));
+  }
+
   async function publicStatus(): Promise<PublicStatusSummary> {
+    await awaitAutoStart();
     const settings = store.loadSettings();
     const { items, activeProfileId } = profiles.list();
     const [status, proxy] = await Promise.all([core.getStatus(settings), sysProxy.getStatus(settings.sysProxy, settings.mixedPort)]);
@@ -126,12 +192,16 @@ export function createClashVergeServer(options?: {
   }
 
   async function applySettings(next: Settings, previous: Settings): Promise<Settings> {
+    assertDistinctPorts(next);
     const coreKeys: Array<keyof Settings> = [
       'mode', 'mixedPort', 'httpPort', 'socksPort', 'controllerHost', 'controllerPort', 'controllerSecret',
       'allowLan', 'ipv6', 'unifiedDelay', 'tcpConcurrent', 'findProcessMode', 'geodataMode', 'logLevel',
       'silentDaemon', 'tun', 'dns'
     ];
     if (next.tun.enable) {
+      if (!daemon.isWorkDirAllowed()) {
+        throw new Error('Privileged service is bound to a different data directory. Reinstall it in Settings -> TUN & Service.');
+      }
       const daemonStatus = await daemon.getStatus();
       if (!daemonStatus.running) {
         throw new Error('Privileged service is not running. Install it in Settings -> TUN & Service first.');
@@ -139,31 +209,38 @@ export function createClashVergeServer(options?: {
     }
     const coreChanged = coreKeys.some((k) => JSON.stringify(previous[k]) !== JSON.stringify(next[k]));
     if (coreChanged) {
-      const { items, activeProfileId } = profiles.list();
-      const profile = items.find((item) => item.id === activeProfileId) ?? null;
-      const applied = await applyRuntimeConfig(
-        paths, core, next, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
-      );
+      const wasRunning = (await core.getStatus(previous)).running;
+      const applied = await syncActiveRuntimeConfig(next);
       if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
       const controllerChanged = previous.controllerHost !== next.controllerHost
         || previous.controllerPort !== next.controllerPort || previous.controllerSecret !== next.controllerSecret;
       try {
         const status = previous.silentDaemon !== next.silentDaemon
           ? await core.setSilentDaemon(next.silentDaemon, next)
-          : await core.reloadOrRestart(next, controllerChanged);
-        if (!status.running) throw new Error(status.lastError || 'Mihomo did not start');
+          : await core.reloadOrRestart(next, controllerChanged, previous);
+        if (!status.running || status.lastError) {
+          throw new Error(status.lastError || 'Mihomo did not start');
+        }
+        await restoreSelectedNodes(next);
       } catch (error) {
-        await applyRuntimeConfig(
-          paths, core, previous, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
-        ).catch(() => {});
+        await syncActiveRuntimeConfig(previous).catch(() => {});
+        if (wasRunning && !(await core.getStatus(previous)).running) {
+          await core.ensureRunning(previous).catch(() => {});
+        }
         throw error;
       }
     }
-    store.saveSettings(next);
+    store.saveSettings({ ...next, stopCoreOnExit: !next.silentDaemon });
     if (next.silentDaemon) core.syncLaunchAgentRunner(next);
+    syncWatcherState(next.silentDaemon);
     if (JSON.stringify(previous.sysProxy) !== JSON.stringify(next.sysProxy)
       || (next.sysProxy.enable && previous.mixedPort !== next.mixedPort)) {
-      if (previous.sysProxy.enable || next.sysProxy.enable) await sysProxy.apply(next.sysProxy, next.mixedPort);
+      if (previous.sysProxy.enable || next.sysProxy.enable) {
+        const proxyStatus = await sysProxy.apply(next.sysProxy, next.mixedPort);
+        if (proxyStatus.error && next.sysProxy.enable) {
+          throw new Error(proxyStatus.error);
+        }
+      }
       sysProxy.configureGuard(next.sysProxy, next.mixedPort);
     }
     return next;
@@ -172,6 +249,7 @@ export function createClashVergeServer(options?: {
   register(T.OPEN_UI, 'Open the Clash Verge app', empty, publicStatus);
   register(T.GET_STATUS, 'Read Clash Verge status', empty, publicStatus);
   register(T.APP_BOOTSTRAP, 'Load app state', empty, async (): Promise<BootstrapPayload> => {
+    await awaitAutoStart();
     const settings = store.loadSettings();
     const { items, activeProfileId } = profiles.list();
     const [status, proxy, daemonStatus] = await Promise.all([
@@ -182,7 +260,8 @@ export function createClashVergeServer(options?: {
     return {
       settings, core: status, sysProxy: proxy, daemon: daemonStatus,
       profiles: items, activeProfileId, overrides: store.loadOverrides(),
-      proxies: status.running ? await proxyPayload(settings) : null, dataDir: paths.dataDir, pluginRoot: paths.pluginRoot,
+      proxies: status.running ? await proxyPayload(settings).catch(() => null) : null,
+      dataDir: paths.dataDir, pluginRoot: paths.pluginRoot,
       terminalProxyCommand: buildTerminalProxyCommand(settings.sysProxy.host, settings.mixedPort)
     };
   });
@@ -191,26 +270,48 @@ export function createClashVergeServer(options?: {
   }), async ({ action, silentDaemon }) => {
     const settings = store.loadSettings();
     const syncConfig = async (targetSettings: Settings) => {
-      const { items, activeProfileId } = profiles.list();
-      const profile = items.find((item) => item.id === activeProfileId) ?? null;
-      await applyRuntimeConfig(
-        paths, core, targetSettings, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
-      );
+      const applied = await syncActiveRuntimeConfig(targetSettings);
+      if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error || 'Failed to build runtime config');
     };
     switch (action) {
-      case 'start':
+      case 'start': {
         await syncConfig(settings);
-        return core.ensureRunning(settings);
-      case 'stop': return core.stop({ unloadLaunchAgent: true });
-      case 'restart':
+        const status = await core.ensureRunning(settings);
+        if (status.running && !status.lastError) {
+          await restoreSelectedNodes(settings);
+          if (settings.sysProxy.enable) {
+            const sp = await sysProxy.getStatus(settings.sysProxy, settings.mixedPort);
+            if (!sp.enabled) await sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false });
+            sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
+          }
+        }
+        return status;
+      }
+      case 'stop': {
+        sysProxy.stopGuard();
+        if (settings.sysProxy.enable) {
+          await sysProxy.apply({ ...settings.sysProxy, enable: false }, settings.mixedPort, { allowElevation: false }).catch(() => {});
+        }
+        return core.stop({ unloadLaunchAgent: true });
+      }
+      case 'restart': {
         await syncConfig(settings);
-        return core.restart(settings);
+        const status = await core.restart(settings);
+        if (status.running && !status.lastError) {
+          await restoreSelectedNodes(settings);
+        }
+        return status;
+      }
       case 'set_silent_daemon': {
         if (silentDaemon === undefined) throw new Error('silentDaemon is required for set_silent_daemon');
         const nextSettings = { ...settings, silentDaemon };
         await syncConfig(nextSettings);
         const status = await core.setSilentDaemon(silentDaemon, nextSettings);
-        if (status.running) store.updateSettings({ silentDaemon });
+        if (status.running && !status.lastError) {
+          store.updateSettings({ silentDaemon, stopCoreOnExit: !silentDaemon });
+          await restoreSelectedNodes(nextSettings);
+          syncWatcherState(silentDaemon);
+        }
         return status;
       }
     }
@@ -226,7 +327,7 @@ export function createClashVergeServer(options?: {
     return { ...result, guardRunning: next.enable && next.guard };
   });
   register(T.APP_PROFILES_LIST, 'List profiles', empty, () => profiles.list());
-  register(T.APP_PROFILES_IMPORT_URL, 'Import a subscription', remoteOptions.extend({ url: z.url() }), (args) => profiles.importUrl(args));
+  register(T.APP_PROFILES_IMPORT_URL, 'Import a subscription', remoteOptions.extend({ url: httpUrl }), (args) => profiles.importUrl(args));
   register(T.APP_PROFILES_IMPORT_LOCAL, 'Import a YAML profile', z.object({ name, content: text }), (args) => profiles.importLocal(args));
   register(T.APP_PROFILES_UPDATE, 'Refresh a subscription', id, ({ id }) => profiles.update(id));
   register(T.APP_PROFILES_UPDATE_ALL, 'Refresh all subscriptions', empty, () => profiles.updateAll());
@@ -285,7 +386,8 @@ export function createClashVergeServer(options?: {
   });
   register(T.APP_PROXIES_SET_MODE, 'Change proxy mode', z.object({ mode }), async ({ mode }) => {
     await api.patchConfigs({ mode });
-    store.updateSettings({ mode });
+    const next = store.updateSettings({ mode });
+    await syncActiveRuntimeConfig(next).catch(() => {});
     return { mode };
   });
   register(T.APP_PROXIES_UPDATE_PROVIDER, 'Refresh a proxy provider', z.object({ name }), async ({ name }) => {
@@ -321,26 +423,50 @@ export function createClashVergeServer(options?: {
     if (affectsActive) {
       const settings = store.loadSettings();
       const status = await core.getStatus(settings);
-      if (status.running) {
-        try {
+      try {
+        if (status.running) {
           await profiles.reapplyActive();
-        } catch (error) {
-          overrides.restoreSnapshot(previousList, {
-            path: previousFilePath ?? join(paths.overridesDir, saved.file),
-            content: previousFileContent
-          });
-          throw error;
+        } else {
+          const applied = await syncActiveRuntimeConfig(settings);
+          if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
         }
+      } catch (error) {
+        if (existing && existing.file !== saved.file) {
+          rmSync(join(paths.overridesDir, saved.file), { force: true });
+        }
+        overrides.restoreSnapshot(previousList, {
+          path: previousFilePath ?? join(paths.overridesDir, saved.file),
+          content: previousFileContent
+        });
+        throw error;
       }
     }
     return saved;
   });
   register(T.APP_OVERRIDES_DELETE, 'Delete an override', id, async ({ id }) => {
+    const previousList = overrides.list();
+    const target = previousList.find((entry) => entry.id === id);
+    const previousFilePath = target ? join(paths.overridesDir, target.file) : null;
+    const previousFileContent = previousFilePath && existsSync(previousFilePath)
+      ? readFileSync(previousFilePath, 'utf8')
+      : null;
+    const previousProfiles = store.loadProfiles();
     const { affectedActive } = overrides.remove(id);
     if (affectedActive) {
       const settings = store.loadSettings();
-      if ((await core.getStatus(settings)).running) {
-        await profiles.reapplyActive();
+      try {
+        if ((await core.getStatus(settings)).running) {
+          await profiles.reapplyActive();
+        } else {
+          const applied = await syncActiveRuntimeConfig(settings);
+          if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
+        }
+      } catch (error) {
+        if (previousFilePath) {
+          overrides.restoreSnapshot(previousList, { path: previousFilePath, content: previousFileContent });
+        }
+        store.saveProfiles(previousProfiles);
+        throw error;
       }
     }
     return { ok: true };
@@ -399,7 +525,7 @@ export function createClashVergeServer(options?: {
     return { ok: failed.length === 0, updated, failed };
   });
   register(T.APP_TEST_SITES, 'Test site reachability and latency via local proxy', z.object({
-    sites: z.array(z.object({ id: name, name, url: z.url(), builtin: flag.optional() })).optional(),
+    sites: z.array(z.object({ id: name, name, url: httpUrl, builtin: flag.optional() })).optional(),
     timeoutMs: timeout.optional()
   }), async ({ sites, timeoutMs }) => {
     const settings = store.loadSettings();
@@ -430,23 +556,32 @@ export function createClashVergeServer(options?: {
   });
 
   async function applyRestoredSettings(previous: Settings, restored: Settings): Promise<void> {
-    const safeRestored = restored.tun.enable && !(await daemon.getStatus()).running
+    assertDistinctPorts(restored);
+    const safeRestored = restored.tun.enable && !(await daemon.isRunning())
       ? store.updateSettings({ tun: { enable: false } })
       : restored;
-    const { items, activeProfileId } = profiles.list();
-    const profile = items.find((item) => item.id === activeProfileId) ?? null;
-    const applied = await applyRuntimeConfig(
-      paths, core, safeRestored, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
-    );
+    const applied = await syncActiveRuntimeConfig(safeRestored);
     if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
     const current = await core.getStatus(previous);
     if (current.running) {
       const controllerChanged = previous.controllerHost !== safeRestored.controllerHost
         || previous.controllerPort !== safeRestored.controllerPort
         || previous.controllerSecret !== safeRestored.controllerSecret;
-      await core.reloadOrRestart(safeRestored, controllerChanged);
+      const status = previous.silentDaemon !== safeRestored.silentDaemon
+        ? await core.setSilentDaemon(safeRestored.silentDaemon, safeRestored)
+        : await core.reloadOrRestart(safeRestored, controllerChanged, previous);
+      if (!status.running || status.lastError) {
+        throw new Error(status.lastError || 'Mihomo did not start after restore');
+      }
+      await restoreSelectedNodes(safeRestored);
     }
     if (safeRestored.silentDaemon) core.syncLaunchAgentRunner(safeRestored);
+    if (JSON.stringify(previous.sysProxy) !== JSON.stringify(safeRestored.sysProxy)
+      || (safeRestored.sysProxy.enable && previous.mixedPort !== safeRestored.mixedPort)) {
+      if (previous.sysProxy.enable || safeRestored.sysProxy.enable) {
+        await sysProxy.apply(safeRestored.sysProxy, safeRestored.mixedPort, { allowElevation: false });
+      }
+    }
     sysProxy.configureGuard(safeRestored.sysProxy, safeRestored.mixedPort);
   }
 
@@ -459,18 +594,21 @@ export function createClashVergeServer(options?: {
   });
   register(T.APP_SERVICE_UNINSTALL, 'Uninstall privileged LaunchDaemon service', empty, async () => {
     const previous = store.loadSettings();
-    if (await daemon.getPid()) {
+    const wasRunningUnderDaemon = Boolean(await daemon.getPid());
+    if (wasRunningUnderDaemon) {
       await daemon.stop();
     }
+    let effective = previous;
     if (previous.tun.enable) {
-      const next = store.updateSettings({ tun: { enable: false } });
-      const { items, activeProfileId } = profiles.list();
-      const profile = items.find((item) => item.id === activeProfileId) ?? null;
-      await applyRuntimeConfig(
-        paths, core, next, profile ? profiles.readFile(profile.id) : null, profile, overrideHook
-      ).catch(() => {});
+      effective = store.updateSettings({ tun: { enable: false } });
+      await syncActiveRuntimeConfig(effective).catch(() => {});
     }
-    return daemon.uninstall();
+    const status = await daemon.uninstall();
+    if (wasRunningUnderDaemon) {
+      await syncActiveRuntimeConfig(effective).catch(() => {});
+      await core.ensureRunning(effective).catch(reportError);
+    }
+    return status;
   });
   register(T.APP_UPDATER_CHECK, 'Check Mihomo and Geo database updates', empty, () => updater.checkUpdates(store.loadSettings()));
   register(T.APP_UPDATER_APPLY, 'Apply Mihomo or Geo database update', z.object({
@@ -482,8 +620,15 @@ export function createClashVergeServer(options?: {
   });
   register(T.APP_BACKUP_IMPORT, 'Import local configuration backup', z.object({ content: text }), async ({ content }) => {
     const previous = store.loadSettings();
+    const snapshot = backup.exportLocal().bundle;
     const restored = backup.importLocal(content);
-    await applyRestoredSettings(previous, restored.settings);
+    try {
+      await applyRestoredSettings(previous, restored.settings);
+    } catch (error) {
+      backup.restoreBundleSnapshot(snapshot);
+      await syncActiveRuntimeConfig(previous).catch(() => {});
+      throw error;
+    }
     return { ok: true, profileCount: restored.profileCount, overrideCount: restored.overrideCount };
   });
   register(T.APP_BACKUP_WEBDAV, 'Manage WebDAV configuration backups', z.object({
@@ -499,8 +644,15 @@ export function createClashVergeServer(options?: {
       case 'upload': return backup.uploadWebDav(effective);
       case 'restore': {
         if (!backupName) throw new Error('Backup name is required for restore');
+        const snapshot = backup.exportLocal().bundle;
         const restored = await backup.restoreWebDav(effective, backupName);
-        await applyRestoredSettings(previous, restored.settings);
+        try {
+          await applyRestoredSettings(previous, restored.settings);
+        } catch (error) {
+          backup.restoreBundleSnapshot(snapshot);
+          await syncActiveRuntimeConfig(previous).catch(() => {});
+          throw error;
+        }
         return { ok: true, profileCount: restored.profileCount, overrideCount: restored.overrideCount };
       }
       case 'delete': {
@@ -543,15 +695,36 @@ export function createClashVergeServer(options?: {
 
   if (options?.autoStartCore !== false) {
     autoStartPromise = Promise.resolve().then(async () => {
-      const settings = store.loadSettings();
+      if (disposed) return;
+      let settings = store.loadSettings();
+      if (settings.tun.enable && !(await daemon.isRunning())) {
+        reportError('Privileged daemon is unavailable at startup; starting proxy without TUN mode');
+        settings = store.updateSettings({ tun: { enable: false } });
+      }
+      if (disposed) return;
+      const synced = await syncActiveRuntimeConfig(settings);
+      if (!synced.ok) {
+        reportError(`Active profile failed validation on startup: ${synced.validationOutput.trim() || synced.error}`);
+        if (!existsSync(paths.runtimeConfigFile)) {
+          await applyRuntimeConfig(paths, core, settings, null, null);
+        }
+      }
+      if (disposed) return;
       const status = await core.ensureRunning(settings);
       if (status.lastError) reportError(status.lastError);
-      if (!disposed && status.running && settings.sysProxy.enable) {
-        await sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false });
+      if (!disposed && status.running) {
+        await restoreSelectedNodes(settings);
+        if (!disposed && settings.sysProxy.enable) {
+          const sp = await sysProxy.getStatus(settings.sysProxy, settings.mixedPort);
+          if (!disposed && !sp.enabled) {
+            await sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false });
+          }
+        }
       }
       if (!disposed) {
         sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
         profiles.startAutoUpdateScheduler(reportError);
+        syncWatcherState(settings.silentDaemon);
       }
     }).catch(reportError);
   }
@@ -561,10 +734,41 @@ export function createClashVergeServer(options?: {
     telemetry.dispose();
     profiles.stopAutoUpdateScheduler();
     sysProxy.stopGuard();
-    await autoStartPromise;
+    let waitTimer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        autoStartPromise,
+        new Promise<void>((resolveWait) => {
+          waitTimer = setTimeout(resolveWait, 3000);
+          waitTimer.unref();
+        })
+      ]);
+    } finally {
+      if (waitTimer) clearTimeout(waitTimer);
+    }
     profiles.stopAutoUpdateScheduler();
     sysProxy.stopGuard();
-    await core.dispose(store.loadSettings().stopCoreOnExit);
+    const remainingInstances = store.unregisterInstance(instanceId);
+    if (remainingInstances > 0) return;
+    const settings = store.loadSettings();
+    const shouldStopCore = !settings.silentDaemon;
+    if (shouldStopCore) {
+      if (shouldManageWatcher && store.readWatcherPid() && (await findAntigravityPids()).length > 0) {
+        return;
+      }
+      await Promise.allSettled([
+        settings.sysProxy.enable
+          ? sysProxy.apply(
+            { ...settings.sysProxy, enable: false },
+            settings.mixedPort,
+            { allowElevation: false, skipStatusRefresh: true }
+          )
+          : Promise.resolve(),
+        core.dispose(true, { stopDaemon: true, unloadStaleLaunchAgent: true })
+      ]);
+    } else {
+      await core.dispose(false);
+    }
   })();
   server.onclose = () => { void dispose().catch(reportError); };
   if (isDirectRun) {
@@ -572,20 +776,158 @@ export function createClashVergeServer(options?: {
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
-      void dispose().then(() => server.close()).then(() => process.exit(0), (error) => {
+      const forceExit = setTimeout(() => process.exit(0), 5000);
+      forceExit.unref();
+      void dispose().then(() => server.close()).then(() => {
+        clearTimeout(forceExit);
+        process.exit(0);
+      }, (error) => {
+        clearTimeout(forceExit);
         reportError(error);
         process.exit(1);
       });
     };
     process.stdin.once('end', shutdown);
+    process.stdin.once('close', shutdown);
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
+    process.once('SIGHUP', shutdown);
   }
   return server;
 }
 
+export function createAppWatcherHandlers({ paths, store, daemon, core, overrides, profiles, sysProxy, api }: {
+  paths: AppPaths;
+  store: PluginStore;
+  daemon: Pick<DaemonClient, 'isRunning'>;
+  core: CoreManager;
+  overrides: OverrideEngine;
+  profiles: ProfileManager;
+  sysProxy: Pick<SysProxyManager, 'apply' | 'getStatus' | 'warmServiceCache'>;
+  api: Pick<MihomoApiClient, 'selectProxy'>;
+}) {
+  const onAppStarted = async () => {
+    const daemonPlist = `/Library/LaunchDaemons/${LAUNCH_DAEMON_LABEL}.plist`;
+    if (existsSync(daemonPlist) && !(await daemon.isRunning())) {
+      for (let i = 0; i < 6; i++) {
+        await delay(500);
+        if (await daemon.isRunning()) break;
+      }
+    }
+    let settings = store.loadSettings();
+    let tunDowngraded = false;
+    if (settings.tun.enable && !(await daemon.isRunning())) {
+      settings = store.updateSettings({ tun: { enable: false } });
+      tunDowngraded = true;
+    }
+    if (tunDowngraded || !existsSync(paths.runtimeConfigFile)) {
+      const { items, activeProfileId } = profiles.list();
+      const activeProfile = items.find((item) => item.id === activeProfileId) ?? null;
+      const synced = await applyRuntimeConfig(
+        paths, core, settings, activeProfile ? profiles.readFile(activeProfile.id) : null, activeProfile, overrides.createHook()
+      );
+      if (!synced.ok && (tunDowngraded || !existsSync(paths.runtimeConfigFile))) {
+        const fallback = await applyRuntimeConfig(paths, core, settings, null, null);
+        if (tunDowngraded && !fallback.ok) return;
+      }
+    }
+    const proxyPromise = settings.sysProxy.enable
+      ? sysProxy.apply(settings.sysProxy, settings.mixedPort, {
+        allowElevation: false,
+        skipStatusRefresh: true,
+        preferCachedService: true
+      }).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const [status] = await Promise.all([core.ensureRunning(settings), proxyPromise]);
+    if (!status.running || status.lastError) {
+      if (settings.sysProxy.enable) {
+        await sysProxy.apply(
+          { ...settings.sysProxy, enable: false },
+          settings.mixedPort,
+          { allowElevation: false, skipStatusRefresh: true }
+        ).catch(() => {});
+      }
+      return;
+    }
+    if (Object.keys(settings.selectedNodes).length) {
+      await Promise.allSettled(
+        Object.entries(settings.selectedNodes).map(([group, node]) => api.selectProxy(group, node))
+      );
+    }
+    if (settings.sysProxy.enable) {
+      void sysProxy.getStatus(settings.sysProxy, settings.mixedPort).then((sp) => {
+        if (!sp.enabled) {
+          return sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false, skipStatusRefresh: true });
+        }
+        return undefined;
+      }).catch(() => {});
+    }
+  };
+
+  const onAppExited = async () => {
+    const settings = store.loadSettings();
+    const hasManagedProxy = settings.sysProxy.enable || store.readManagedProxyServices().length > 0;
+    await Promise.allSettled([
+      hasManagedProxy
+        ? sysProxy.apply(
+          { ...settings.sysProxy, enable: false },
+          settings.mixedPort,
+          { allowElevation: false, skipStatusRefresh: true }
+        )
+        : Promise.resolve(),
+      core.dispose(true, { stopDaemon: true, unloadStaleLaunchAgent: true })
+    ]);
+    void sysProxy.warmServiceCache().catch(() => {});
+  };
+
+  return { onAppStarted, onAppExited };
+}
+
+export async function runAppWatcherDaemon(options?: {
+  pluginRoot?: string;
+  dataDir?: string;
+  homeDir?: string;
+  pollIdleMs?: number;
+  pollActiveMs?: number;
+  confirmExitMs?: number;
+  maxTicks?: number;
+}): Promise<void> {
+  const paths = resolveAppPaths(options);
+  const store = new PluginStore(paths);
+  const daemon = new DaemonClient(paths);
+  const core = new CoreManager(paths, { daemonDelegate: daemon });
+  const overrides = new OverrideEngine(paths, store, core);
+  const profiles = new ProfileManager(paths, store, core, { overrideHook: overrides.createHook() });
+  const sysProxy = new SysProxyManager(undefined, daemon, store);
+  const api = new MihomoApiClient(() => {
+    const s = store.loadSettings();
+    return { host: s.controllerHost, port: s.controllerPort, secret: s.controllerSecret };
+  });
+  void sysProxy.warmServiceCache().catch(() => {});
+  const { onAppStarted, onAppExited } = createAppWatcherHandlers({ paths, store, daemon, core, overrides, profiles, sysProxy, api });
+  await runAppWatcherLoop({
+    paths,
+    store,
+    serverScriptPath: fileURLToPath(import.meta.url),
+    onAppStarted,
+    onAppExited,
+    onSilentDaemonEnabled: () => uninstallAppWatcher(paths),
+    pollIdleMs: options?.pollIdleMs,
+    pollActiveMs: options?.pollActiveMs,
+    confirmExitMs: options?.confirmExitMs,
+    maxTicks: options?.maxTicks,
+    log: (message) => console.log(`[${new Date().toISOString()}] [app-watcher] ${message}`)
+  });
+}
+
 const isDirectRun = !!process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
-  const server = createClashVergeServer({ autoStartCore: !process.argv.includes('--no-autostart') });
-  await server.connect(new StdioServerTransport());
+  if (process.argv.includes('--app-watcher')) {
+    await runAppWatcherDaemon();
+  } else if (process.argv.includes('--install-watcher')) {
+    await installAppWatcher(resolveAppPaths(), fileURLToPath(import.meta.url), { forceRestart: true });
+  } else {
+    const server = createClashVergeServer({ autoStartCore: !process.argv.includes('--no-autostart') });
+    await server.connect(new StdioServerTransport());
+  }
 }

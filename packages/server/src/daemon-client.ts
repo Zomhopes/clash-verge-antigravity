@@ -147,7 +147,7 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
     }
   }
 
-  private isWorkDirAllowed(workDir: string): boolean {
+  isWorkDirAllowed(workDir = this.paths.mihomoWorkDir): boolean {
     const configPath = join(this.supportDir, 'daemon.json');
     if (!existsSync(configPath)) return true;
     try {
@@ -174,6 +174,9 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
   }
 
   async start(_settings: Settings, binaryPath: string, workDir: string, configPath: string): Promise<number> {
+    if (!this.isWorkDirAllowed(workDir)) {
+      throw new Error('Privileged service is bound to a different data directory. Reinstall it in Settings -> TUN & Service.');
+    }
     const status = await this.getStatus();
     if (!status.running) {
       throw new Error('Privileged service is not running. Install it in Settings -> TUN & Service first.');

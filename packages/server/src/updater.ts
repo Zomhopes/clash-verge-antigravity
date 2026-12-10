@@ -11,7 +11,9 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import { promisify } from 'node:util';
@@ -92,118 +94,130 @@ function parseAssetDigest(asset: GitHubReleaseAsset): string | undefined {
 async function fetchViaLocalProxy(targetUrl: string, proxyPort: number, redirects = 0): Promise<Buffer> {
   if (redirects > MAX_REDIRECTS) throw new Error('Too many redirects');
   const parsed = new URL(targetUrl);
-  if (parsed.protocol === 'http:') {
-    return new Promise<Buffer>((resolve, reject) => {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported download protocol: ${parsed.protocol}`);
+  }
+
+  return new Promise<Buffer>((resolve, reject) => {
+    let settled = false;
+    const cleanups: Array<() => void> = [];
+    const finish = (err: Error | null, data?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        for (const cleanup of cleanups) {
+          try { cleanup(); } catch {}
+        }
+        reject(err);
+      } else {
+        resolve(data!);
+      }
+    };
+    const timer = setTimeout(() => finish(new Error('Proxy download timed out')), 90_000);
+
+    const handleResponse = (res: IncomingMessage) => {
+      const code = res.statusCode ?? 0;
+      if ([301, 302, 303, 307, 308].includes(code) && res.headers.location) {
+        res.resume();
+        clearTimeout(timer);
+        let nextUrl: string;
+        try {
+          const next = new URL(res.headers.location, targetUrl);
+          if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+            throw new Error(`Blocked redirect to ${next.protocol}`);
+          }
+          nextUrl = next.toString();
+        } catch (err) {
+          finish(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+        fetchViaLocalProxy(nextUrl, proxyPort, redirects + 1)
+          .then((buf) => finish(null, buf), (err: unknown) => finish(err instanceof Error ? err : new Error(String(err))));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => {
+        if (code >= 200 && code < 300) finish(null, Buffer.concat(chunks));
+        else finish(new Error(`HTTP ${code} fetching ${targetUrl}`));
+      });
+      res.on('error', (err) => finish(err));
+    };
+
+    if (parsed.protocol === 'http:') {
       const req = httpRequest(
         {
           host: '127.0.0.1',
           port: proxyPort,
           method: 'GET',
           path: targetUrl,
-          headers: { host: parsed.host, 'user-agent': USER_AGENT }
+          headers: { host: parsed.host, 'user-agent': USER_AGENT, 'accept-encoding': 'identity', connection: 'close' }
         },
-        (res) => {
-          const code = res.statusCode ?? 0;
-          if ([301, 302, 303, 307, 308].includes(code) && res.headers.location) {
-            res.resume();
-            resolve(fetchViaLocalProxy(new URL(res.headers.location, targetUrl).toString(), proxyPort, redirects + 1));
-            return;
-          }
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer) => chunks.push(chunk));
-          res.on('end', () => {
-            if (code >= 200 && code < 300) resolve(Buffer.concat(chunks));
-            else reject(new Error(`HTTP ${code} fetching ${targetUrl}`));
-          });
-        }
+        handleResponse
       );
-      req.setTimeout(30000, () => req.destroy(new Error('Proxy request timed out')));
-      req.once('error', reject);
+      cleanups.push(() => req.destroy());
+      req.once('error', (err) => finish(err));
       req.end();
-    });
-  }
+      return;
+    }
 
-  return new Promise<Buffer>((resolve, reject) => {
     const targetPort = Number(parsed.port || 443);
+    const rawHost = parsed.hostname.replace(/^\[|\]$/g, '');
     const connectReq = httpRequest({
       host: '127.0.0.1',
       port: proxyPort,
       method: 'CONNECT',
       path: `${parsed.hostname}:${targetPort}`
     });
-    connectReq.setTimeout(15000, () => connectReq.destroy(new Error('Proxy CONNECT timed out')));
-    connectReq.once('error', reject);
+    cleanups.push(() => connectReq.destroy());
+    connectReq.setTimeout(15000, () => finish(new Error('Proxy CONNECT timed out')));
+    connectReq.once('error', (err) => finish(err));
     connectReq.once('connect', (res, socket) => {
+      cleanups.push(() => socket.destroy());
+      socket.on('error', (err) => finish(err));
       if (res.statusCode !== 200) {
         socket.destroy();
-        reject(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
+        finish(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
         return;
       }
-      const tlsSocket = tlsConnect({ socket, servername: parsed.hostname });
-      tlsSocket.setTimeout(30000, () => tlsSocket.destroy(new Error('TLS download timed out')));
-      tlsSocket.once('error', reject);
-      tlsSocket.once('secureConnect', () => {
-        const path = `${parsed.pathname}${parsed.search}`;
-        tlsSocket.write(
-          `GET ${path} HTTP/1.1\r\nHost: ${parsed.host}\r\nUser-Agent: ${USER_AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n`
+      try {
+        const tlsSocket = tlsConnect({
+          socket,
+          ...(isIP(rawHost) === 0 ? { servername: rawHost } : { host: rawHost })
+        });
+        cleanups.push(() => tlsSocket.destroy());
+        tlsSocket.on('error', (err) => finish(err));
+        const req = httpsRequest(
+          {
+            host: rawHost,
+            port: targetPort,
+            method: 'GET',
+            path: `${parsed.pathname}${parsed.search}`,
+            headers: {
+              Host: parsed.host,
+              'User-Agent': USER_AGENT,
+              Accept: '*/*',
+              'Accept-Encoding': 'identity',
+              Connection: 'close'
+            },
+            createConnection: () => tlsSocket
+          },
+          handleResponse
         );
-      });
-      const chunks: Buffer[] = [];
-      tlsSocket.on('data', (chunk: Buffer) => chunks.push(chunk));
-      tlsSocket.once('end', () => {
-        const raw = Buffer.concat(chunks);
-        const sep = raw.indexOf('\r\n\r\n');
-        if (sep < 0) {
-          reject(new Error('Malformed HTTP response via proxy'));
-          return;
-        }
-        const headerBlock = raw.subarray(0, sep).toString('latin1');
-        const bodyRaw = raw.subarray(sep + 4);
-        const [statusLine, ...headerLines] = headerBlock.split('\r\n');
-        const statusCode = Number(statusLine?.split(' ')[1] ?? 0);
-        const headers = new Map<string, string>();
-        for (const line of headerLines) {
-          const idx = line.indexOf(':');
-          if (idx > 0) headers.set(line.slice(0, idx).trim().toLowerCase(), line.slice(idx + 1).trim());
-        }
-        if ([301, 302, 303, 307, 308].includes(statusCode) && headers.get('location')) {
-          resolve(fetchViaLocalProxy(new URL(headers.get('location')!, targetUrl).toString(), proxyPort, redirects + 1));
-          return;
-        }
-        if (statusCode < 200 || statusCode >= 300) {
-          reject(new Error(`HTTP ${statusCode} fetching ${targetUrl}`));
-          return;
-        }
-        if (headers.get('transfer-encoding')?.toLowerCase().includes('chunked')) {
-          try {
-            resolve(decodeChunked(bodyRaw));
-          } catch (error) {
-            reject(error);
-          }
-        } else {
-          resolve(bodyRaw);
-        }
-      });
+        cleanups.push(() => req.destroy());
+        req.once('error', (err) => {
+          tlsSocket.destroy();
+          finish(err);
+        });
+        req.end();
+      } catch (err) {
+        socket.destroy();
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
     });
     connectReq.end();
   });
-}
-
-function decodeChunked(buf: Buffer): Buffer {
-  const parts: Buffer[] = [];
-  let offset = 0;
-  while (offset < buf.length) {
-    const lineEnd = buf.indexOf('\r\n', offset);
-    if (lineEnd < 0) break;
-    const sizeHex = buf.subarray(offset, lineEnd).toString('ascii').split(';')[0]!.trim();
-    const size = Number.parseInt(sizeHex, 16);
-    if (Number.isNaN(size)) throw new Error('Invalid chunked encoding');
-    offset = lineEnd + 2;
-    if (size === 0) break;
-    parts.push(buf.subarray(offset, offset + size));
-    offset += size + 2;
-  }
-  return Buffer.concat(parts);
 }
 
 async function defaultFetchBuffer(url: string, settings: Settings): Promise<Buffer> {
@@ -217,7 +231,7 @@ async function defaultFetchBuffer(url: string, settings: Settings): Promise<Buff
   const response = await fetch(url, {
     headers: { 'User-Agent': USER_AGENT },
     redirect: 'follow',
-    signal: AbortSignal.timeout(30000)
+    signal: AbortSignal.timeout(90_000)
   });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} fetching ${url}`);
@@ -392,8 +406,11 @@ export class AssetUpdater {
     const updated: string[] = [];
     let mihomoVersion: string | undefined;
     let geoTag: string | undefined;
+    let runningUnderDaemon = false;
 
     if (target === 'mihomo' || target === 'all') {
+      const beforeStatus = await this.core.getStatus(settings).catch(() => undefined);
+      runningUnderDaemon = beforeStatus?.hostingMode === 'launch_daemon';
       mihomoVersion = await this.updateMihomo(settings);
       updated.push('mihomo');
     }
@@ -407,7 +424,7 @@ export class AssetUpdater {
       updated,
       mihomoVersion,
       geoTag,
-      daemonNeedsReinstall: updated.includes('mihomo') && settings.tun.enable
+      daemonNeedsReinstall: updated.includes('mihomo') && (settings.tun.enable || runningUnderDaemon)
     };
   }
 

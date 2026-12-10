@@ -225,18 +225,22 @@ export function validateSysProxyRequest(body: Record<string, unknown>, validServ
   return { enable: body.enable, service: body.service, previousService, host: body.host, port: body.port, bypass };
 }
 
-function repairWorkDirOwnership(workDir: string, ownerUid?: number, ownerGid?: number): void {
-  if (process.getuid?.() !== 0 || ownerUid === undefined || ownerGid === undefined) return;
+function repairWorkDirOwnership(workDir: string, ownerUid?: number, ownerGid?: number, depth = 0): void {
+  if (process.getuid?.() !== 0 || ownerUid === undefined || ownerGid === undefined || depth > 4) return;
   try {
     for (const entry of readdirSync(workDir)) {
       const fullPath = join(workDir, entry);
       const st = lstatSync(fullPath);
-      if (st.isFile() && !st.isSymbolicLink() && st.uid === 0 && st.nlink === 1) {
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (st.uid === 0) chownSync(fullPath, ownerUid, ownerGid);
+        repairWorkDirOwnership(fullPath, ownerUid, ownerGid, depth + 1);
+      } else if (st.isFile() && st.uid === 0 && st.nlink === 1) {
         chownSync(fullPath, ownerUid, ownerGid);
       }
     }
   } catch {
-    // Best-effort ownership cleanup so user-mode mihomo can read cache.db after TUN stops.
+    // Best-effort ownership cleanup so user-mode mihomo can read cache.db and provider dirs after TUN stops.
   }
 }
 

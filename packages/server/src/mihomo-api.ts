@@ -63,7 +63,9 @@ export class MihomoApiClient {
 
   testGroupDelay(groupName: string, url: string, timeoutMs: number): Promise<Record<string, number>> {
     const query = new URLSearchParams({ url, timeout: String(timeoutMs) });
-    return this.request(`/group/${encodeURIComponent(groupName)}/delay?${query}`, { timeoutMs: timeoutMs + 1000 });
+    return this.request(`/group/${encodeURIComponent(groupName)}/delay?${query}`, {
+      timeoutMs: Math.max(timeoutMs * 2 + 3000, timeoutMs + 5000)
+    });
   }
 
   getProxyProviders(): Promise<{ providers: Record<string, ProxyProvider> }> {

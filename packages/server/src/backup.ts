@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { BackupEntry, OverrideItem, ProfileItem, Settings, WebDavConfig } from '@clash-verge/shared';
 import { ensureAppDirs, type AppPaths } from './paths.js';
@@ -46,7 +46,7 @@ function formatBackupFilename(date = new Date()): string {
   return `clash-verge-backup-${stamp}.json`;
 }
 
-function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: string } {
+function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: string; segments: string[] } {
   const rawUrl = config.url.trim();
   if (!rawUrl) throw new Error('WebDAV URL is required');
   let parsed: URL;
@@ -59,13 +59,16 @@ function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: st
     throw new Error('WebDAV URL must use http or https');
   }
   const baseUrl = rawUrl.replace(/\/+$/, '');
-  const cleanDir = (config.directory || '/clash-verge-antigravity')
+  const rawSegments = (config.directory || '/clash-verge-antigravity')
     .split('/')
     .filter((segment) => segment && segment !== '.' && segment !== '..')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
+    .map((segment) => encodeURIComponent(segment));
+  const cleanDir = rawSegments.join('/');
+  if (cleanDir && baseUrl.endsWith(`/${cleanDir}`)) {
+    return { baseUrl: baseUrl.slice(0, -(cleanDir.length + 1)), dirUrl: `${baseUrl}/`, segments: rawSegments };
+  }
   const dirUrl = cleanDir ? `${baseUrl}/${cleanDir}/` : `${baseUrl}/`;
-  return { baseUrl, dirUrl };
+  return { baseUrl, dirUrl, segments: rawSegments };
 }
 
 function webdavHeaders(config: WebDavConfig, extra?: Record<string, string>): Record<string, string> {
@@ -169,8 +172,21 @@ export class BackupManager {
       throw new Error('Backup bundle must be a JSON object');
     }
     const bundle = parsed as Partial<ClashVergeBackupBundle>;
-    if (bundle.version !== 1 || !bundle.settings || !bundle.profilesState || !Array.isArray(bundle.profilesState.items)) {
+    if (bundle.version !== 1 || !bundle.settings || typeof bundle.settings !== 'object' || Array.isArray(bundle.settings)
+      || !bundle.profilesState || !Array.isArray(bundle.profilesState.items)) {
       throw new Error('Unsupported or malformed Clash Verge backup bundle');
+    }
+    const candidateSettings = bundle.settings as Partial<Settings>;
+    if (candidateSettings.mixedPort !== undefined
+      && (!Number.isInteger(candidateSettings.mixedPort) || candidateSettings.mixedPort < 1 || candidateSettings.mixedPort > 65535)) {
+      throw new Error('Invalid mixedPort in backup settings');
+    }
+    if (candidateSettings.controllerPort !== undefined
+      && (!Number.isInteger(candidateSettings.controllerPort) || candidateSettings.controllerPort < 1 || candidateSettings.controllerPort > 65535)) {
+      throw new Error('Invalid controllerPort in backup settings');
+    }
+    if (candidateSettings.mode !== undefined && !['rule', 'global', 'direct'].includes(candidateSettings.mode)) {
+      throw new Error('Invalid proxy mode in backup settings');
     }
 
     const profileFiles = bundle.profileFiles ?? {};
@@ -184,11 +200,21 @@ export class BackupManager {
       if (typeof fileContent !== 'string') throw new Error(`Invalid override file content for ${fileName}`);
     }
     for (const item of bundle.profilesState.items) {
-      assertSafeDataFile(item.file, 'profile');
+      const safe = assertSafeDataFile(item.file, 'profile');
+      if (!(safe in profileFiles)) {
+        throw new Error(`Backup is missing profile file: ${safe}`);
+      }
     }
     const overrides = Array.isArray(bundle.overrides) ? bundle.overrides : [];
     for (const item of overrides) {
-      assertSafeDataFile(item.file, 'override');
+      const safe = assertSafeDataFile(item.file, 'override');
+      if (!(safe in overrideFiles)) {
+        throw new Error(`Backup is missing override file: ${safe}`);
+      }
+    }
+    const activeProfileId = bundle.profilesState.activeProfileId ?? null;
+    if (activeProfileId !== null && !bundle.profilesState.items.some((item) => item.id === activeProfileId)) {
+      throw new Error(`Backup activeProfileId does not exist in profiles: ${activeProfileId}`);
     }
 
     for (const [fileName, fileContent] of Object.entries(profileFiles)) {
@@ -199,7 +225,7 @@ export class BackupManager {
     }
 
     this.store.saveProfiles({
-      activeProfileId: bundle.profilesState.activeProfileId ?? null,
+      activeProfileId,
       items: bundle.profilesState.items
     });
     this.store.saveOverrides(overrides);
@@ -213,7 +239,7 @@ export class BackupManager {
       tun: { ...existing.tun, ...bundle.settings.tun },
       dns: { ...existing.dns, ...bundle.settings.dns },
       webdav: { ...existing.webdav, ...bundle.settings.webdav },
-      selectedNodes: { ...existing.selectedNodes, ...bundle.settings.selectedNodes }
+      selectedNodes: bundle.settings.selectedNodes ? { ...bundle.settings.selectedNodes } : {}
     });
 
     return {
@@ -223,21 +249,50 @@ export class BackupManager {
     };
   }
 
+  restoreBundleSnapshot(snapshot: ClashVergeBackupBundle): void {
+    ensureAppDirs(this.paths);
+    const currentProfiles = this.store.loadProfiles();
+    const currentOverrides = this.store.loadOverrides();
+    for (const item of currentProfiles.items) {
+      if (!(item.file in snapshot.profileFiles)) {
+        rmSync(join(this.paths.profilesDir, assertSafeDataFile(item.file, 'profile')), { force: true });
+      }
+    }
+    for (const item of currentOverrides) {
+      if (!(item.file in snapshot.overrideFiles)) {
+        rmSync(join(this.paths.overridesDir, assertSafeDataFile(item.file, 'override')), { force: true });
+      }
+    }
+    for (const [fileName, fileContent] of Object.entries(snapshot.profileFiles)) {
+      writeFileAtomic(join(this.paths.profilesDir, assertSafeDataFile(fileName, 'profile')), fileContent);
+    }
+    for (const [fileName, fileContent] of Object.entries(snapshot.overrideFiles)) {
+      writeFileAtomic(join(this.paths.overridesDir, assertSafeDataFile(fileName, 'override')), fileContent);
+    }
+    this.store.saveProfiles(snapshot.profilesState);
+    this.store.saveOverrides(snapshot.overrides);
+    this.store.saveSettings(snapshot.settings);
+  }
+
   private async ensureWebDavDir(config: WebDavConfig): Promise<string> {
-    const { dirUrl } = normalizeWebDavUrl(config);
+    const { baseUrl, dirUrl, segments } = normalizeWebDavUrl(config);
     const probe = await this.fetchFn(dirUrl, {
       method: 'PROPFIND',
       headers: webdavHeaders(config, { Depth: '0' }),
       signal: AbortSignal.timeout(15000)
     });
     if (probe.status === 404 || probe.status === 409) {
-      const mk = await this.fetchFn(dirUrl, {
-        method: 'MKCOL',
-        headers: webdavHeaders(config),
-        signal: AbortSignal.timeout(15000)
-      });
-      if (!mk.ok && mk.status !== 405) {
-        throw new Error(`WebDAV MKCOL failed with HTTP ${mk.status}`);
+      let current = baseUrl;
+      for (const segment of segments) {
+        current = `${current}/${segment}`;
+        const mk = await this.fetchFn(`${current}/`, {
+          method: 'MKCOL',
+          headers: webdavHeaders(config),
+          signal: AbortSignal.timeout(15000)
+        });
+        if (!mk.ok && mk.status !== 405 && mk.status !== 301 && mk.status !== 302) {
+          throw new Error(`WebDAV MKCOL failed with HTTP ${mk.status}`);
+        }
       }
       return dirUrl;
     }

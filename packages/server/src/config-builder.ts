@@ -18,6 +18,26 @@ export function parseConfigMapping(source: string, label: string): Record<string
   return value as Record<string, unknown>;
 }
 
+function isPlainMapping(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function buildDefaultDnsBlock(dns: Settings['dns']): Record<string, unknown> {
+  return {
+    enable: dns.enable,
+    ipv6: dns.ipv6,
+    'enhanced-mode': dns.enhancedMode,
+    'fake-ip-range': dns.fakeIpRange,
+    'fake-ip-filter': dns.fakeIpFilter,
+    'default-nameserver': dns.defaultNameserver,
+    nameserver: dns.nameserver,
+    fallback: dns.fallback,
+    'fallback-filter': { geoip: dns.fallbackFilterGeoip, 'geoip-code': dns.fallbackFilterGeoipCode }
+  };
+}
+
 export async function buildRuntimeConfigObject(
   sourceYaml: string | null, settings: Settings, profile: ProfileItem | null, overrideHook?: OverridePipelineHook
 ): Promise<{ config: Record<string, unknown>; yamlText: string; consoleLogs: string[] }> {
@@ -25,8 +45,18 @@ export async function buildRuntimeConfigObject(
     : { proxies: [], 'proxy-groups': [], rules: ['MATCH,DIRECT'] };
   const overridden = overrideHook ? await overrideHook(source, { profile, settings }) : { config: source, consoleLogs: [] };
   const { dns, tun } = settings;
+  const baseConfig: Record<string, unknown> = { ...overridden.config };
+  // Strip unmanaged listener/controller keys from subscriptions so they cannot collide with local ports.
+  if (settings.httpPort === undefined) delete baseConfig.port;
+  if (settings.socksPort === undefined) delete baseConfig['socks-port'];
+  delete baseConfig['external-controller-unix'];
+  delete baseConfig['external-controller-tls'];
+
+  const existingTun = isPlainMapping(baseConfig.tun) ? baseConfig.tun : {};
+  const existingProfile = isPlainMapping(baseConfig.profile) ? baseConfig.profile : {};
+
   const config: Record<string, unknown> = {
-    ...overridden.config,
+    ...baseConfig,
     'mixed-port': settings.mixedPort,
     ...(settings.httpPort === undefined ? {} : { port: settings.httpPort }),
     ...(settings.socksPort === undefined ? {} : { 'socks-port': settings.socksPort }),
@@ -40,19 +70,35 @@ export async function buildRuntimeConfigObject(
     'geodata-mode': settings.geodataMode,
     'external-controller': controllerAddress(settings.controllerHost, settings.controllerPort),
     secret: settings.controllerSecret,
+    profile: {
+      'store-selected': true,
+      ...existingProfile
+    },
     tun: {
+      ...existingTun,
       enable: tun.enable, stack: tun.stack, device: tun.device, 'auto-route': tun.autoRoute,
       'strict-route': tun.strictRoute, 'auto-detect-interface': tun.autoDetectInterface,
       'dns-hijack': tun.dnsHijack, mtu: tun.mtu
     }
   };
   if (dns.override) {
-    config.dns = dns.rawYaml?.trim() ? parseConfigMapping(dns.rawYaml, 'DNS override') : {
-      enable: dns.enable, ipv6: dns.ipv6, 'enhanced-mode': dns.enhancedMode,
-      'fake-ip-range': dns.fakeIpRange, 'fake-ip-filter': dns.fakeIpFilter,
-      'default-nameserver': dns.defaultNameserver, nameserver: dns.nameserver, fallback: dns.fallback,
-      'fallback-filter': { geoip: dns.fallbackFilterGeoip, 'geoip-code': dns.fallbackFilterGeoipCode }
-    };
+    if (dns.rawYaml?.trim()) {
+      const parsedDns = parseConfigMapping(dns.rawYaml, 'DNS override');
+      config.dns = Object.keys(parsedDns).length === 1 && isPlainMapping(parsedDns.dns)
+        ? parsedDns.dns
+        : parsedDns;
+    } else {
+      config.dns = buildDefaultDnsBlock(dns);
+    }
+  } else if (tun.enable) {
+    const existingDns = isPlainMapping(config.dns) ? config.dns : undefined;
+    if (!existingDns || existingDns.enable !== true) {
+      config.dns = {
+        ...buildDefaultDnsBlock({ ...dns, enable: true }),
+        ...(existingDns ?? {}),
+        enable: true
+      };
+    }
   }
   return { config, yamlText: stringify(config), consoleLogs: overridden.consoleLogs };
 }

@@ -8,6 +8,7 @@ import {
   DAEMON_SOCKET_PATH,
   DAEMON_SUPPORT_DIR,
   LAUNCH_AGENT_LABEL,
+  LAUNCH_DAEMON_LABEL,
   type CoreHostingMode,
   type CoreStatus,
   type Settings
@@ -17,9 +18,11 @@ import { controllerAddress, MihomoApiClient } from './mihomo-api.js';
 import { ensureAppDirs, ensureGeoAssets, GEO_ASSETS, resolveActiveMihomoBinary, type AppPaths } from './paths.js';
 import { PluginStore, writeFileAtomic } from './store.js';
 
-function isTcpPortListening(host: string, port: number, timeoutMs = 400): Promise<boolean> {
+export function isTcpPortListening(host: string, port: number, timeoutMs = 400): Promise<boolean> {
+  const normalized = host.replace(/^\[|\]$/g, '');
+  const connectHost = normalized === '0.0.0.0' ? '127.0.0.1' : normalized === '::' ? '::1' : normalized;
   return new Promise((resolve) => {
-    const socket = createConnection({ host: host === '0.0.0.0' ? '127.0.0.1' : host, port });
+    const socket = createConnection({ host: connectHost, port });
     let settled = false;
     const done = (result: boolean) => {
       if (settled) return;
@@ -76,8 +79,18 @@ function shellQuote(value: string): string {
 export function generateLaunchAgentRunner(binaryPath: string, workDir: string, configPath: string, settings: Settings): string {
   const tokenFile = shellQuote(join(DAEMON_SUPPORT_DIR, 'token'));
   const socketFile = shellQuote(DAEMON_SOCKET_PATH);
+  const daemonPlist = shellQuote(`/Library/LaunchDaemons/${LAUNCH_DAEMON_LABEL}.plist`);
   const startPayload = shellQuote(JSON.stringify({ workDir, configPath }));
-  const lines = ['#!/bin/sh'];
+  const lines = [
+    '#!/bin/sh',
+    `if [ -f ${daemonPlist} ]; then`,
+    '  WAIT_COUNT=0',
+    `  while [ $WAIT_COUNT -lt 16 ] && { [ ! -S ${socketFile} ] || [ ! -r ${tokenFile} ]; }; do`,
+    '    /bin/sleep 0.5',
+    '    WAIT_COUNT=$((WAIT_COUNT + 1))',
+    '  done',
+    'fi'
+  ];
   if (settings.sysProxy.enable) {
     const host = settings.sysProxy.host || '127.0.0.1';
     const hostQuoted = shellQuote(host);
@@ -90,7 +103,13 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
       'DEV=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk \'/interface:/{print $2; exit}\')',
       'SVC=""',
       'if [ -n "$DEV" ]; then',
-      '  SVC=$(/usr/sbin/networksetup -listallhardwareports 2>/dev/null | /usr/bin/awk -v d="$DEV" \'/^Hardware Port:/{p=substr($0,16)} /^Device:/{if($2==d){print p; exit}}\')',
+      '  SVC=$(/usr/sbin/networksetup -listnetworkserviceorder 2>/dev/null | /usr/bin/awk -v d="$DEV" \'/^\\([0-9]+\\) /{s=substr($0, index($0, ") ")+2)} /Device:/{if(index($0, "Device: " d ")")){print s; exit}}\')',
+      '  if [ -z "$SVC" ]; then',
+      '    SVC=$(/usr/sbin/networksetup -listallhardwareports 2>/dev/null | /usr/bin/awk -v d="$DEV" \'/^Hardware Port:/{p=substr($0,16)} /^Device:/{if($2==d){print p; exit}}\')',
+      '  fi',
+      'fi',
+      'if [ -z "$SVC" ]; then',
+      '  SVC=$(/usr/sbin/networksetup -listallnetworkservices 2>/dev/null | /usr/bin/awk \'NR>1 && !/^\\*/ && /Wi-Fi|Ethernet|LAN|USB|Thunderbolt/{print; exit}\')',
       'fi',
       'if [ -z "$SVC" ]; then SVC="Wi-Fi"; fi',
       `if [ -S ${socketFile} ] && [ -r ${tokenFile} ]; then`,
@@ -237,11 +256,13 @@ export class CoreManager {
   }
 
   async getStatus(settings: Settings): Promise<CoreStatus> {
-    const [version, agent, daemon, proxyListening] = await Promise.all([
+    const [version, agent, daemon, proxyListening, httpListening, socksListening] = await Promise.all([
       this.version(settings, 1000),
       this.agentStatus(),
       this.daemonDelegate?.getPid(),
-      isTcpPortListening('127.0.0.1', settings.mixedPort, 300)
+      isTcpPortListening('127.0.0.1', settings.mixedPort, 300),
+      settings.httpPort ? isTcpPortListening('127.0.0.1', settings.httpPort, 300) : Promise.resolve(true),
+      settings.socksPort ? isTcpPortListening('127.0.0.1', settings.socksPort, 300) : Promise.resolve(true)
     ]);
     const embedded = await this.embeddedPid(settings, version);
     const lock = this.store.readLock();
@@ -251,7 +272,11 @@ export class CoreManager {
     const pid = daemon ?? (agent.loaded ? agent.pid : embedded);
     const portWarning = version && !proxyListening
       ? `Proxy port ${settings.mixedPort} is not listening (port conflict — close conflicting proxy app or change Mixed Port in Settings)`
-      : undefined;
+      : version && settings.httpPort && !httpListening
+        ? `HTTP port ${settings.httpPort} is not listening (port conflict — change HTTP Port in Settings)`
+        : version && settings.socksPort && !socksListening
+          ? `SOCKS port ${settings.socksPort} is not listening (port conflict — change SOCKS Port in Settings)`
+          : undefined;
     return {
       running: !!version, hostingMode, version, pid, controllerUrl, mixedPort: settings.mixedPort,
       uptimeSec: version && pid && lock?.pid === pid && lock.controllerUrl === controllerUrl
@@ -295,15 +320,54 @@ export class CoreManager {
       this.settings = settings;
       return existing;
     }
-    await this.stopManaged(true, this.settings ?? settings);
-    this.settings = settings;
-    if (await this.version(settings, 500)) {
-      return { ...await this.getStatus(settings), lastError: `Mihomo controller port ${settings.controllerPort} is already in use` };
+    if (existing.running || existing.launchAgentLoaded || existing.pid) {
+      await this.stopManaged(true, this.settings ?? settings);
     }
-    if (await isTcpPortListening('127.0.0.1', settings.mixedPort, 300)) {
+    if (!settings.silentDaemon) {
+      try { rmSync(this.paths.launchAgentPlist, { force: true }); } catch {}
+    }
+    this.settings = settings;
+    const [controllerVersion, controllerPortBusy, mixedBusy, httpBusy, socksBusy] = await Promise.all([
+      this.version(settings, 500),
+      isTcpPortListening(settings.controllerHost, settings.controllerPort, 300),
+      isTcpPortListening('127.0.0.1', settings.mixedPort, 300),
+      settings.httpPort ? isTcpPortListening('127.0.0.1', settings.httpPort, 300) : Promise.resolve(false),
+      settings.socksPort ? isTcpPortListening('127.0.0.1', settings.socksPort, 300) : Promise.resolve(false)
+    ]);
+    if (controllerVersion || controllerPortBusy) {
       return {
         ...await this.getStatus(settings),
+        running: false,
+        pid: undefined,
+        version: '',
+        lastError: `Mihomo controller port ${settings.controllerPort} is already in use`
+      };
+    }
+    if (mixedBusy) {
+      return {
+        ...await this.getStatus(settings),
+        running: false,
+        pid: undefined,
+        version: '',
         lastError: `Mixed port ${settings.mixedPort} is already in use by another app (e.g. standalone Clash Verge). Close it or change Mixed Port in Settings.`
+      };
+    }
+    if (httpBusy && settings.httpPort) {
+      return {
+        ...await this.getStatus(settings),
+        running: false,
+        pid: undefined,
+        version: '',
+        lastError: `HTTP port ${settings.httpPort} is already in use by another app. Close it or change HTTP Port in Settings.`
+      };
+    }
+    if (socksBusy && settings.socksPort) {
+      return {
+        ...await this.getStatus(settings),
+        running: false,
+        pid: undefined,
+        version: '',
+        lastError: `SOCKS port ${settings.socksPort} is already in use by another app. Close it or change SOCKS Port in Settings.`
       };
     }
     try {
@@ -313,6 +377,7 @@ export class CoreManager {
         writeFileAtomic(this.paths.launchAgentPlist, this.generateLaunchAgentPlist(
           binaryPath, this.paths.mihomoWorkDir, configPath, ['/bin/sh', runnerPath]
         ));
+        await this.launchctl(['enable', this.service]).catch(() => {});
         let lastBootstrapErr: unknown;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
@@ -338,6 +403,7 @@ export class CoreManager {
         pid = await this.startEmbedded(binaryPath, configPath);
       }
       const deadline = Date.now() + 8000;
+      let pollCount = 0;
       while (Date.now() < deadline) {
         if (mode === 'embedded' && !this.child) throw new Error('Mihomo exited during startup');
         const remaining = Math.max(200, deadline - Date.now());
@@ -358,7 +424,8 @@ export class CoreManager {
             throw new Error(`macOS killed mihomo with ${agent.exitReason}; reinstall or ad-hoc sign the binary`);
           }
         }
-        await delay(150);
+        pollCount += 1;
+        await delay(pollCount <= 15 ? 25 : 100);
       }
       throw new Error('Mihomo controller did not become ready within 8000 ms');
     } catch (error) {
@@ -373,8 +440,9 @@ export class CoreManager {
     try {
       err = openSync(this.paths.mihomoStderrLog, 'a');
       const child = spawn(binaryPath, ['-d', this.paths.mihomoWorkDir, '-f', configPath], {
-        detached: false, stdio: ['ignore', out, err]
+        detached: true, stdio: ['ignore', out, err]
       });
+      child.unref();
       this.child = child;
       child.once('close', () => {
         if (this.child === child) this.child = undefined;
@@ -454,7 +522,8 @@ export class CoreManager {
       const targetMode = await this.resolveDesiredMode(next);
       if (!enabled) {
         if (targetMode !== 'launch_daemon') await this.stopManaged(true, next);
-        rmSync(this.paths.launchAgentPlist, { force: true });
+        else await this.launchctl(['bootout', this.service]).catch(() => {});
+        try { rmSync(this.paths.launchAgentPlist, { force: true }); } catch {}
       }
       if (targetMode === 'launch_daemon' && enabled) {
         const runnerPath = this.syncLaunchAgentRunner(next);
@@ -466,24 +535,82 @@ export class CoreManager {
     });
   }
 
-  reloadOrRestart(settings: Settings, controllerChanged: boolean): Promise<CoreStatus> {
+  reloadOrRestart(settings: Settings, controllerChanged: boolean, previousSettings?: Settings): Promise<CoreStatus> {
     return this.serialize(async () => {
-      const [status, targetMode] = await Promise.all([this.getStatus(settings), this.resolveDesiredMode(settings)]);
+      const prev = previousSettings ?? this.settings;
+      const [status, targetMode] = await Promise.all([this.getStatus(prev ?? settings), this.resolveDesiredMode(settings)]);
       if (!controllerChanged && status.running && status.hostingMode === targetMode) {
+        const ownedPorts = new Set<number>();
+        if (prev) {
+          for (const p of [prev.mixedPort, prev.httpPort, prev.socksPort]) {
+            if (typeof p === 'number' && p > 0) ownedPorts.add(p);
+          }
+        } else {
+          const live = await this.api(settings).getConfigs().catch(() => undefined);
+          if (live) {
+            for (const p of [live['mixed-port'], live.port, live['socks-port']]) {
+              if (typeof p === 'number' && p > 0) ownedPorts.add(p);
+            }
+          } else {
+            for (const p of [settings.mixedPort, settings.httpPort, settings.socksPort]) {
+              if (typeof p === 'number' && p > 0) ownedPorts.add(p);
+            }
+          }
+        }
+        const candidatePorts: Array<{ label: string; port: number }> = [
+          { label: 'Mixed', port: settings.mixedPort },
+          ...(settings.httpPort ? [{ label: 'HTTP', port: settings.httpPort }] : []),
+          ...(settings.socksPort ? [{ label: 'SOCKS', port: settings.socksPort }] : [])
+        ];
+        for (const item of candidatePorts) {
+          if (!ownedPorts.has(item.port) && await isTcpPortListening('127.0.0.1', item.port, 300)) {
+            throw new Error(`${item.label} port ${item.port} is already in use by another app. Close it or change the port in Settings.`);
+          }
+        }
         await this.api(settings).reloadConfig(this.paths.runtimeConfigFile, true);
         this.settings = settings;
+        const lock = this.store.readLock();
+        if (lock) {
+          this.store.writeLock({ ...lock, mixedPort: settings.mixedPort });
+        }
         return this.getStatus(settings);
       }
-      await this.stopManaged(true, this.settings ?? settings);
+      if (controllerChanged && prev && (prev.controllerHost !== settings.controllerHost || prev.controllerPort !== settings.controllerPort)) {
+        const [ctrlVer, ctrlBusy] = await Promise.all([
+          this.version(settings, 400),
+          isTcpPortListening(settings.controllerHost, settings.controllerPort, 300)
+        ]);
+        if (ctrlVer || ctrlBusy) {
+          throw new Error(`Mihomo controller port ${settings.controllerPort} is already in use`);
+        }
+      }
+      await this.stopManaged(true, prev ?? settings);
       return this.start(settings, targetMode);
     });
   }
 
-  async dispose(stopOnExit: boolean): Promise<void> {
+  async dispose(
+    stopOnExit: boolean,
+    options?: { stopDaemon?: boolean; unloadStaleLaunchAgent?: boolean }
+  ): Promise<void> {
     await this.serialize(async () => {
-      if (this.child || (stopOnExit && this.store.readLock()?.hostingMode === 'embedded')) {
+      if (!stopOnExit) return;
+      const lock = this.store.readLock();
+      if (this.child || lock?.hostingMode === 'embedded') {
         await this.stopEmbedded();
         if (this.store.readLock()?.hostingMode === 'embedded') this.store.clearLock();
+      }
+      if (options?.stopDaemon && await this.daemonDelegate?.getPid()) {
+        await this.daemonDelegate!.stop();
+        if (this.store.readLock()?.hostingMode === 'launch_daemon') this.store.clearLock();
+      }
+      if (options?.unloadStaleLaunchAgent) {
+        const agent = await this.agentStatus();
+        if (agent.loaded) {
+          await this.launchctl(['bootout', this.service]).catch(() => {});
+        }
+        try { rmSync(this.paths.launchAgentPlist, { force: true }); } catch {}
+        if (this.store.readLock()?.hostingMode === 'launch_agent') this.store.clearLock();
       }
     });
   }

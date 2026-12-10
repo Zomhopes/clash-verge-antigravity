@@ -140,8 +140,6 @@ export function SettingsPage(props: PageProps) {
           }} />
           <div className="cv-muted">{t('home.daemonHint')}</div>
         </div>
-        <FormSwitch label={t('settings.stopOnExit')} checked={settings.stopCoreOnExit} disabled={busy}
-          onChange={(stopCoreOnExit) => void save({ stopCoreOnExit })} />
       </div>
     </Card>
     <CoreSettings key={coreKey} settings={settings} busy={busy} save={save} />
