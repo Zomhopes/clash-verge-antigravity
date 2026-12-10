@@ -12,8 +12,8 @@ importers:
         specifier: ^22.10.2
         version: 22.20.7
       esbuild:
-        specifier: ^0.25.0
-        version: 0.25.12
+        specifier: ^0.28.2
+        version: 0.28.2
       typescript:
         specifier: ^5.7.3
         version: 5.9.3
