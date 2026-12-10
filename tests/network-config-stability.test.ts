@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDefaultSettings, TOOL_NAMES, type CoreStatus, type SysProxyStatus } from '../packages/shared/src/index.js';
 import { BackupManager } from '../packages/server/src/backup.js';
 import { applyRuntimeConfig, buildRuntimeConfigObject } from '../packages/server/src/config-builder.js';
-import { CoreManager, generateLaunchAgentRunner } from '../packages/server/src/core-manager.js';
+import { CoreManager, generateLaunchAgentRunner, isTcpPortListening, parseManagedMihomoPids } from '../packages/server/src/core-manager.js';
 import { generateWatcherPlist, parseAntigravityPidsFromPs, runAppWatcherLoop } from '../packages/server/src/app-watcher.js';
 import { createAppWatcherHandlers, createClashtoolServer } from '../packages/server/src/index.js';
 import { OverrideEngine } from '../packages/server/src/override-engine.js';
@@ -745,5 +745,60 @@ describe('Network & Startup Stability Regressions', () => {
     expect(events).toEqual(['start:1001', 'exit', 'start:1002']);
     await watchFx.core.dispose(true);
     expect(watchFx.store.readWatcherPid()).toBeNull();
+  });
+
+  it('serializes concurrent CoreManager starts via cross-process lock and recovers lockless orphan Mihomo instances', async () => {
+    const uid = process.getuid?.() ?? 501;
+    expect(parseManagedMihomoPids([
+      `41001 ${uid} /plugin/vendor/mihomo -d /data/mihomo -f /data/mihomo/runtime.yaml`,
+      `41002 ${uid} /plugin/vendor/mihomo -d /data/mihomo -t -f /data/mihomo/runtime.yaml`,
+      `41003 0 /Library/Application Support/clashtool-agy/mihomo -d /data/mihomo -f /data/mihomo/runtime.yaml`,
+      `41004 ${uid} /Applications/Other/mihomo -d /other/mihomo -f /other/mihomo/runtime.yaml`,
+      `41005 ${uid} /plugin/vendor/mihomo -d /data/mihomo -f /data/mihomo/runtime.yaml`
+    ].join('\n'), '/data/mihomo', '/data/mihomo/runtime.yaml', {
+      currentUid: uid,
+      excludePids: [41005]
+    })).toEqual([41001]);
+
+    const fx = makeFixture('concurrent-start-and-orphan');
+    const settings = {
+      ...createDefaultSettings('race-sec'),
+      silentDaemon: false,
+      mixedPort: 27322,
+      controllerPort: 29322
+    };
+    fx.store.saveSettings(settings);
+
+    const coreA = new CoreManager(fx.paths, { launchctl: async () => { throw new Error('not loaded'); } });
+    const coreB = new CoreManager(fx.paths, { launchctl: async () => { throw new Error('not loaded'); } });
+    const [statusA, statusB] = await Promise.all([
+      coreA.ensureRunning(settings),
+      coreB.ensureRunning(settings)
+    ]);
+    const livePid = statusA.pid!;
+    cleanups.push(() => { try { process.kill(livePid, 'SIGKILL'); } catch {} });
+
+    expect(statusA.running).toBe(true);
+    expect(statusB.running).toBe(true);
+    expect(statusA.lastError).toBeUndefined();
+    expect(statusB.lastError).toBeUndefined();
+    expect(livePid).toBeGreaterThan(0);
+    expect(statusB.pid).toBe(livePid);
+    expect(await isTcpPortListening('127.0.0.1', settings.mixedPort, 500)).toBe(true);
+
+    // Simulate a lockless orphan Mihomo: remove runtime.lock.json and use a fresh CoreManager with no child reference
+    fx.store.clearLock();
+    const coreC = new CoreManager(fx.paths, { launchctl: async () => { throw new Error('not loaded'); } });
+    const afterStop = await coreC.stop();
+    expect(afterStop.running).toBe(false);
+    expect(() => process.kill(livePid, 0)).toThrow();
+
+    // Fresh start after orphan cleanup succeeds cleanly with both controller and proxy port listening
+    const restarted = await coreC.ensureRunning(settings);
+    if (restarted.pid) cleanups.push(() => { try { process.kill(restarted.pid!, 'SIGKILL'); } catch {} });
+    expect(restarted.running).toBe(true);
+    expect(restarted.lastError).toBeUndefined();
+    expect(await isTcpPortListening('127.0.0.1', settings.mixedPort, 500)).toBe(true);
+    await coreC.stop();
   });
 });

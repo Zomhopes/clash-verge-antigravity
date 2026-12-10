@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, openSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -155,6 +156,42 @@ function signal(pid: number, value: NodeJS.Signals | 0): boolean {
   }
 }
 
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function parseManagedMihomoPids(
+  psOutput: string,
+  workDir: string,
+  configPath: string,
+  options?: { currentUid?: number; excludePids?: Iterable<number> }
+): number[] {
+  const excluded = new Set<number>([process.pid, ...(options?.excludePids ?? [])]);
+  const expectedArgs = ` -d ${workDir} -f ${configPath}`;
+  const pids: number[] = [];
+  for (const rawLine of psOutput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const uid = Number(match[2]);
+    const command = match[3] ?? '';
+    if (!Number.isSafeInteger(pid) || pid <= 1 || excluded.has(pid)) continue;
+    if (options?.currentUid !== undefined && uid !== options.currentUid) continue;
+    if (command.includes(' -t ')) continue;
+    if (!command.includes(expectedArgs)) continue;
+    pids.push(pid);
+  }
+  return pids;
+}
+
 export class CoreManager {
   private readonly store: PluginStore;
   private readonly launchctl: LaunchCtlExecutor;
@@ -200,9 +237,108 @@ export class CoreManager {
   }
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(action);
+    const result = this.pending.then(() => this.withProcessLock(action));
     this.pending = result.then(() => {}, () => {});
     return result;
+  }
+
+  private async withProcessLock<T>(action: () => Promise<T>, timeoutMs = 15000): Promise<T> {
+    const lockPath = join(this.paths.dataDir, 'core-op.lock');
+    const token = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
+    const staleLockMs = 20000;
+    const deadline = Date.now() + timeoutMs;
+    let acquired = false;
+    mkdirSync(this.paths.dataDir, { recursive: true });
+    while (!acquired) {
+      try {
+        const fd = openSync(lockPath, 'wx', 0o600);
+        try {
+          writeFileSync(fd, JSON.stringify({ pid: process.pid, token, startedAt: Date.now() }) + '\n');
+        } finally {
+          closeSync(fd);
+        }
+        acquired = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        let stale = false;
+        try {
+          const raw = readFileSync(lockPath, 'utf8');
+          const parsed = JSON.parse(raw) as { pid?: number; startedAt?: number };
+          const ownerAlive = typeof parsed.pid === 'number' && isProcessAlive(parsed.pid);
+          const ageMs = typeof parsed.startedAt === 'number' ? Date.now() - parsed.startedAt : 0;
+          if (!ownerAlive || ageMs > staleLockMs) stale = true;
+        } catch (readErr) {
+          if ((readErr as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          try {
+            const st = statSync(lockPath);
+            if (Date.now() - st.mtimeMs > 400) stale = true;
+          } catch {
+            continue;
+          }
+        }
+        if (stale) {
+          try { rmSync(lockPath, { force: true }); } catch {}
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          try { rmSync(lockPath, { force: true }); } catch {}
+          continue;
+        }
+        await delay(25);
+      }
+    }
+    try {
+      return await action();
+    } finally {
+      try {
+        const current = JSON.parse(readFileSync(lockPath, 'utf8')) as { token?: string };
+        if (current.token === token) rmSync(lockPath, { force: true });
+      } catch {}
+    }
+  }
+
+  private async findManagedOrphanPids(excludePids?: Iterable<number>): Promise<number[]> {
+    try {
+      const { stdout } = await exec('/bin/ps', ['-ww', '-axo', 'pid=,uid=,command='], {
+        timeout: 1500,
+        maxBuffer: 4 * 1024 * 1024
+      });
+      return parseManagedMihomoPids(stdout, this.paths.mihomoWorkDir, this.paths.runtimeConfigFile, {
+        currentUid: process.getuid?.(),
+        excludePids
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  private async checkProxyPorts(settings: Settings): Promise<{
+    mixedListening: boolean;
+    httpListening: boolean;
+    socksListening: boolean;
+  }> {
+    const [mixedListening, httpListening, socksListening] = await Promise.all([
+      isTcpPortListening('127.0.0.1', settings.mixedPort, 300),
+      settings.httpPort ? isTcpPortListening('127.0.0.1', settings.httpPort, 300) : Promise.resolve(true),
+      settings.socksPort ? isTcpPortListening('127.0.0.1', settings.socksPort, 300) : Promise.resolve(true)
+    ]);
+    return { mixedListening, httpListening, socksListening };
+  }
+
+  private formatMissingPortError(
+    settings: Settings,
+    ports: { mixedListening: boolean; httpListening: boolean; socksListening: boolean }
+  ): string | undefined {
+    if (!ports.mixedListening) {
+      return `Proxy port ${settings.mixedPort} is not listening (port conflict — close conflicting proxy app or change Mixed Port in Settings)`;
+    }
+    if (settings.httpPort && !ports.httpListening) {
+      return `HTTP port ${settings.httpPort} is not listening (port conflict — change HTTP Port in Settings)`;
+    }
+    if (settings.socksPort && !ports.socksListening) {
+      return `SOCKS port ${settings.socksPort} is not listening (port conflict — change SOCKS Port in Settings)`;
+    }
+    return undefined;
   }
 
   private async resolveDesiredMode(settings: Settings): Promise<CoreHostingMode> {
@@ -230,21 +366,24 @@ export class CoreManager {
     }
   }
 
-  private async embeddedPid(settings?: Settings, knownVersion?: string): Promise<number | undefined> {
+  private async embeddedPid(settings?: Settings, knownVersion?: string, excludePids?: Iterable<number>): Promise<number | undefined> {
     if (this.child?.pid) return this.child.pid;
     const lock = this.store.readLock();
-    if (lock?.hostingMode !== 'embedded' || !signal(lock.pid, 0)) return undefined;
-    try {
-      const { stdout } = await exec('/bin/ps', ['-ww', '-p', String(lock.pid), '-o', 'command='], { timeout: 1000 });
-      return stdout.trim() === `${lock.binaryPath} -d ${this.paths.mihomoWorkDir} -f ${this.paths.runtimeConfigFile}`
-        ? lock.pid : undefined;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if ((code === 'EPERM' || code === 'EACCES') && settings
-        && lock.controllerUrl === `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`
-        && (knownVersion ?? await this.version(settings))) return lock.pid;
-      return undefined;
+    if (lock?.hostingMode === 'embedded' && signal(lock.pid, 0)) {
+      try {
+        const { stdout } = await exec('/bin/ps', ['-ww', '-p', String(lock.pid), '-o', 'command='], { timeout: 1000 });
+        if (stdout.trim() === `${lock.binaryPath} -d ${this.paths.mihomoWorkDir} -f ${this.paths.runtimeConfigFile}`) {
+          return lock.pid;
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if ((code === 'EPERM' || code === 'EACCES') && settings
+          && lock.controllerUrl === `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`
+          && (knownVersion ?? await this.version(settings))) return lock.pid;
+      }
     }
+    const orphans = await this.findManagedOrphanPids(excludePids);
+    return orphans[0];
   }
 
   private async version(settings: Settings, timeoutMs = 1000): Promise<string> {
@@ -256,27 +395,20 @@ export class CoreManager {
   }
 
   async getStatus(settings: Settings): Promise<CoreStatus> {
-    const [version, agent, daemon, proxyListening, httpListening, socksListening] = await Promise.all([
+    const [version, agent, daemon, ports] = await Promise.all([
       this.version(settings, 1000),
       this.agentStatus(),
       this.daemonDelegate?.getPid(),
-      isTcpPortListening('127.0.0.1', settings.mixedPort, 300),
-      settings.httpPort ? isTcpPortListening('127.0.0.1', settings.httpPort, 300) : Promise.resolve(true),
-      settings.socksPort ? isTcpPortListening('127.0.0.1', settings.socksPort, 300) : Promise.resolve(true)
+      this.checkProxyPorts(settings)
     ]);
-    const embedded = await this.embeddedPid(settings, version);
+    const excludePids = [daemon, agent.pid].filter((p): p is number => typeof p === 'number' && p > 0);
+    const embedded = await this.embeddedPid(settings, version, excludePids);
     const lock = this.store.readLock();
     const controllerUrl = `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`;
     const hostingMode = daemon ? 'launch_daemon' : agent.loaded ? 'launch_agent'
       : embedded ? 'embedded' : await this.resolveDesiredMode(settings);
     const pid = daemon ?? (agent.loaded ? agent.pid : embedded);
-    const portWarning = version && !proxyListening
-      ? `Proxy port ${settings.mixedPort} is not listening (port conflict — close conflicting proxy app or change Mixed Port in Settings)`
-      : version && settings.httpPort && !httpListening
-        ? `HTTP port ${settings.httpPort} is not listening (port conflict — change HTTP Port in Settings)`
-        : version && settings.socksPort && !socksListening
-          ? `SOCKS port ${settings.socksPort} is not listening (port conflict — change SOCKS Port in Settings)`
-          : undefined;
+    const portWarning = version ? this.formatMissingPortError(settings, ports) : undefined;
     return {
       running: !!version, hostingMode, version, pid, controllerUrl, mixedPort: settings.mixedPort,
       uptimeSec: version && pid && lock?.pid === pid && lock.controllerUrl === controllerUrl
@@ -404,18 +536,27 @@ export class CoreManager {
       }
       const deadline = Date.now() + 8000;
       let pollCount = 0;
+      let controllerReadyAt: number | undefined;
       while (Date.now() < deadline) {
         if (mode === 'embedded' && !this.child) throw new Error('Mihomo exited during startup');
         const remaining = Math.max(200, deadline - Date.now());
         const version = await this.version(settings, Math.min(1000, remaining));
         if (version) {
+          controllerReadyAt ??= Date.now();
           pid ??= (await this.agentStatus()).pid;
-          if (mode !== 'embedded' || this.child) {
-            this.store.writeLock({
-              pid: pid ?? 0, hostingMode: mode, controllerUrl: existing.controllerUrl,
-              mixedPort: settings.mixedPort, startedAt: Date.now(), binaryPath
-            });
-            return this.getStatus(settings);
+          const ports = await this.checkProxyPorts(settings);
+          const missingPortErr = this.formatMissingPortError(settings, ports);
+          const hasLiveProcess = mode === 'embedded' ? !!this.child : (typeof pid === 'number' && isProcessAlive(pid));
+          if (!missingPortErr || !hasLiveProcess) {
+            if (mode !== 'embedded' || this.child) {
+              this.store.writeLock({
+                pid: pid ?? 0, hostingMode: mode, controllerUrl: existing.controllerUrl,
+                mixedPort: settings.mixedPort, startedAt: Date.now(), binaryPath
+              });
+              return this.getStatus(settings);
+            }
+          } else if (Date.now() - controllerReadyAt >= 2000) {
+            throw new Error(missingPortErr);
           }
         }
         if (mode === 'launch_agent') {
@@ -429,7 +570,7 @@ export class CoreManager {
       }
       throw new Error('Mihomo controller did not become ready within 8000 ms');
     } catch (error) {
-      await this.stopManaged(true);
+      await this.stopManaged(true, settings);
       return { ...await this.getStatus(settings), lastError: (error as Error).message };
     }
   }
@@ -457,35 +598,67 @@ export class CoreManager {
     }
   }
 
-  private async stopEmbedded(settings = this.settings): Promise<void> {
-    const pid = await this.embeddedPid(settings);
-    if (!pid) return;
-    signal(pid, 'SIGTERM');
+  private async terminatePid(pid: number): Promise<void> {
+    try {
+      signal(pid, 'SIGTERM');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
     for (const sig of ['SIGKILL', null] as const) {
       const deadline = Date.now() + 2000;
-      while (signal(pid, 0) && Date.now() < deadline) await delay(25);
-      if (!signal(pid, 0)) return;
-      if (sig) signal(pid, sig);
+      while (isProcessAlive(pid) && Date.now() < deadline) await delay(25);
+      if (!isProcessAlive(pid)) return;
+      if (sig) {
+        try {
+          signal(pid, sig);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+          throw error;
+        }
+      }
     }
     throw new Error(`Mihomo process ${pid} did not exit`);
   }
 
+  private async stopEmbedded(settings = this.settings, excludePids?: Iterable<number>, clearEmbeddedLock = false): Promise<void> {
+    const targets = new Set<number>();
+    const tracked = await this.embeddedPid(settings, undefined, excludePids);
+    if (tracked) targets.add(tracked);
+    for (const orphan of await this.findManagedOrphanPids(excludePids)) {
+      targets.add(orphan);
+    }
+    if (clearEmbeddedLock && this.store.readLock()?.hostingMode === 'embedded') {
+      this.store.clearLock();
+    }
+    if (!targets.size) return;
+    await Promise.all([...targets].map((pid) => this.terminatePid(pid)));
+  }
+
   private async stopManaged(unloadLaunchAgent: boolean, settings = this.settings): Promise<void> {
-    await this.stopEmbedded(settings);
+    const [agentBefore, daemonPid] = await Promise.all([
+      this.agentStatus(),
+      this.daemonDelegate?.getPid()
+    ]);
+    const excludePids: number[] = [];
+    if (daemonPid) excludePids.push(daemonPid);
+    if (!unloadLaunchAgent && agentBefore.pid) excludePids.push(agentBefore.pid);
+    this.store.clearLock();
+    await this.stopEmbedded(settings, excludePids);
     if (unloadLaunchAgent) {
-      const agent = await this.agentStatus();
+      const agent = agentBefore.loaded ? agentBefore : await this.agentStatus();
       if (agent.loaded) {
         await this.launchctl(['bootout', this.service]).catch(() => {});
         const deadline = Date.now() + 2500;
         while (Date.now() < deadline) {
-          const alive = agent.pid ? signal(agent.pid, 0) : false;
+          const alive = agent.pid ? isProcessAlive(agent.pid) : false;
           const status = await this.agentStatus();
           if (!alive && !status.loaded) break;
           await delay(50);
         }
       }
     }
-    if (await this.daemonDelegate?.getPid()) {
+    if (daemonPid || await this.daemonDelegate?.getPid()) {
       await this.daemonDelegate?.stop();
       if (settings) {
         const deadline = Date.now() + 2000;
@@ -596,9 +769,15 @@ export class CoreManager {
     await this.serialize(async () => {
       if (!stopOnExit) return;
       const lock = this.store.readLock();
-      if (this.child || lock?.hostingMode === 'embedded') {
-        await this.stopEmbedded();
-        if (this.store.readLock()?.hostingMode === 'embedded') this.store.clearLock();
+      const [agent, daemonPid] = await Promise.all([
+        this.agentStatus(),
+        this.daemonDelegate?.getPid()
+      ]);
+      const excludePids: number[] = [];
+      if (daemonPid) excludePids.push(daemonPid);
+      if (!options?.unloadStaleLaunchAgent && agent.pid) excludePids.push(agent.pid);
+      if (this.child || lock?.hostingMode === 'embedded' || (await this.findManagedOrphanPids(excludePids)).length > 0) {
+        await this.stopEmbedded(this.settings, excludePids, true);
       }
       if (options?.stopDaemon && await this.daemonDelegate?.getPid()) {
         await this.daemonDelegate!.stop();
