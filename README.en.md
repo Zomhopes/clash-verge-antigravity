@@ -73,8 +73,8 @@ If you want to customize, build from source, or package a release yourself, make
 
 ```bash
 # 1. Clone and install dependencies
-git clone https://github.com/Zomhopes/clash-verge-antigravity.git
-cd clash-verge-antigravity
+git clone https://github.com/Zomhopes/clashtool.git
+cd clashtool
 pnpm install
 
 # 2. Download the Mihomo core and Geo assets into vendor/

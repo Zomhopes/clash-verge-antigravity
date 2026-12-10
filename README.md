@@ -73,8 +73,8 @@
 
 ```bash
 # 1. 克隆仓库并安装依赖
-git clone https://github.com/Zomhopes/clash-verge-antigravity.git
-cd clash-verge-antigravity
+git clone https://github.com/Zomhopes/clashtool.git
+cd clashtool
 pnpm install
 
 # 2. 下载对应架构的 Mihomo 内核与 Geo 数据到 vendor/
