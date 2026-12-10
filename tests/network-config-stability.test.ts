@@ -801,4 +801,34 @@ describe('Network & Startup Stability Regressions', () => {
     expect(await isTcpPortListening('127.0.0.1', settings.mixedPort, 500)).toBe(true);
     await coreC.stop();
   });
+
+  it('waits for an exiting watcher lock during hot restart instead of exiting immediately', async () => {
+    const fx = makeFixture('watcher-hot-restart');
+    fx.store.saveSettings({ ...createDefaultSettings('watcher-race-sec'), silentDaemon: false });
+    // Simulate previous watcher still alive briefly while shutting down
+    fx.store.writeWatcherPid(process.ppid);
+    const logs: string[] = [];
+    const timer = setTimeout(() => {
+      fx.store.clearWatcherPid(process.ppid);
+    }, 120);
+    try {
+      await runAppWatcherLoop({
+        paths: fx.paths,
+        store: fx.store,
+        checkInitialRunning: false,
+        enableWorkspaceEvents: false,
+        pollIdleMs: 20,
+        pollActiveMs: 20,
+        maxTicks: 1,
+        findAppPids: async () => [],
+        onAppStarted: async () => {},
+        onAppExited: async () => {},
+        log: (msg) => logs.push(msg)
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(logs.some((line) => line.startsWith(`ready pid=${process.pid}`))).toBe(true);
+    expect(fx.store.readWatcherPid()).toBeNull();
+  });
 });

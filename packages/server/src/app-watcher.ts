@@ -135,8 +135,18 @@ export async function installAppWatcher(
   if (unchanged && loaded && !options?.forceRestart && !scriptNewerThanWatcher) return;
   writeFileAtomic(paths.watcherPlist, plist);
   if (loaded) {
+    let prevPid: number | undefined;
+    try {
+      const parsed = JSON.parse(readFileSync(`${paths.dataDir}/app-watcher.lock`, 'utf8')) as { pid?: number };
+      if (typeof parsed.pid === 'number' && parsed.pid > 0) prevPid = parsed.pid;
+    } catch {}
     await execFileAsync('/bin/launchctl', ['bootout', launchctlService()], { timeout: 3000 }).catch(() => {});
-    await delay(200);
+    const waitDeadline = Date.now() + 2500;
+    while (Date.now() < waitDeadline) {
+      const pidGone = !prevPid || !isPidAlive(prevPid);
+      if (pidGone && !(await isWatcherLoaded())) break;
+      await delay(25);
+    }
   }
   await execFileAsync('/bin/launchctl', ['enable', launchctlService()], { timeout: 3000 }).catch(() => {});
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -307,13 +317,21 @@ export async function runAppWatcherLoop(options: AppWatcherLoopOptions): Promise
     log
   } = options;
 
-  const existingWatcher = store.readWatcherPid();
-  if (existingWatcher && existingWatcher !== process.pid) return;
+  const lockWaitDeadline = Date.now() + 2500;
+  while (true) {
+    const existingWatcher = store.readWatcherPid();
+    if (!existingWatcher || existingWatcher === process.pid) break;
+    if (Date.now() >= lockWaitDeadline) return;
+    await delay(50);
+  }
   store.writeWatcherPid(process.pid);
 
   let activePid: number | null = null;
   let launchingAt = 0;
   let stopping = false;
+  const stopController = new AbortController();
+  const sleep = (ms: number): Promise<void> =>
+    delay(ms, undefined, { signal: stopController.signal }).catch(() => {});
   let actionQueue: Promise<void> = Promise.resolve();
   let ticks = 0;
 
@@ -372,7 +390,10 @@ export async function runAppWatcherLoop(options: AppWatcherLoopOptions): Promise
     }
   });
 
-  const onSignal = () => { stopping = true; };
+  const onSignal = () => {
+    stopping = true;
+    stopController.abort();
+  };
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);
 
@@ -419,20 +440,20 @@ export async function runAppWatcherLoop(options: AppWatcherLoopOptions): Promise
         const pids = await findAppPids();
         if (pids.length > 0) {
           await triggerStart('launched', pids[0] ?? 0);
-          await delay(pollActiveMs);
+          await sleep(pollActiveMs);
           continue;
         }
         if (launchingAt > 0 && Date.now() - launchingAt >= 4000) {
           launchingAt = 0;
         }
-        await delay(pollIdleMs);
+        await sleep(pollIdleMs);
       } else {
         if (isAppPidAlive(activePid)) {
-          await delay(pollActiveMs);
+          await sleep(pollActiveMs);
           continue;
         }
         await triggerExitCheck('poll');
-        await delay(activePid === null ? pollIdleMs : pollActiveMs);
+        await sleep(activePid === null ? pollIdleMs : pollActiveMs);
       }
     }
     await actionQueue;
