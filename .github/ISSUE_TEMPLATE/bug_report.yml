@@ -1,0 +1,55 @@
+name: Bug 报告
+description: 反馈程序错误、异常行为或测试失败
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！请尽量填写以下信息，并确保**移除订阅链接、Token、密码和个人 IP** 等敏感信息。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰简洁地描述发生了什么问题。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 列出可以稳定复现该问题的步骤。
+      placeholder: |
+        1. 打开 ...
+        2. 点击 / 执行 ...
+        3. 出现错误 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+      description: 你期望看到的正确行为是什么？
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 操作系统版本、芯片架构、Node.js 与 pnpm 版本
+      placeholder: "例如：macOS 15.x (arm64), Node 22.x, pnpm 10.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（请脱敏）
+      description: 粘贴相关报错信息或日志输出（注意脱敏）。
+      render: shell
+    validations:
+      required: false

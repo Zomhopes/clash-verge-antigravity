@@ -1,7 +1,37 @@
+# Dependencies
 node_modules/
+.pnpm-store/
+
+# Build outputs & TypeScript caches
 dist/
 packages/*/dist/
+release/
+*.tsbuildinfo
+
+# Downloaded core & geo assets
 vendor/
+
+# Logs & runtime
 *.log
-.DS_Store
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test coverage
 coverage/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
