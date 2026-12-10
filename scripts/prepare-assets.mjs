@@ -26,10 +26,16 @@ const GEO_ASSETS = [
 ];
 
 async function fetchOrThrow(url) {
+  const headers = {
+    'User-Agent': 'clash-verge-antigravity-builder/1.0'
+  };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (token && url.startsWith('https://api.github.com/')) {
+    headers.Authorization = `Bearer ${token}`;
+    headers.Accept = 'application/vnd.github+json';
+  }
   const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'clash-verge-antigravity-builder/1.0'
-    },
+    headers,
     redirect: 'follow'
   });
   if (!res.ok) {

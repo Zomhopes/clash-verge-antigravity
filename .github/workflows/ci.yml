@@ -44,6 +44,8 @@ jobs:
 
       - name: Prepare vendor assets
         run: pnpm prepare:assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Test
         run: pnpm test
