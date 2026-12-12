@@ -21,6 +21,7 @@ const zipPath = join(outDir, `${archiveBase}.zip`);
 
 const files = [
   ['packages/server/dist/server.mjs', 'dist/server.mjs'],
+  ['packages/server/node_modules/@jitl/quickjs-singlefile-cjs-release-sync/LICENSE', 'licenses/quickjs.txt'],
   ['packages/daemon/dist/daemon.mjs', 'dist/daemon.mjs'],
   ['packages/ui/dist/index.html', 'dist/ui/index.html'],
   ['plugin-manifest/plugin.json', 'plugin.json'],
@@ -29,7 +30,7 @@ const files = [
 ];
 
 if (!skipVendor) {
-  for (const name of ['mihomo', 'mihomo-version.json', 'country.mmdb', 'geoip.dat', 'geosite.dat']) {
+  for (const name of ['daemon-node.tar.gz', 'mihomo', 'mihomo-version.json', 'country.mmdb', 'geoip.dat', 'geosite.dat']) {
     const rel = join('vendor', name);
     files.push([rel, rel]);
   }

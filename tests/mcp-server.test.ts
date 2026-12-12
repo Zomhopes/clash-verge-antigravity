@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,6 +71,24 @@ describe('profiles and runtime config', () => {
     await expect(buildRuntimeConfigObject('- invalid', settings, null)).rejects.toThrow('YAML mapping');
   });
 
+  it('keeps profile files and runtime together when reload fails after validation', async () => {
+    const paths = fixtures();
+    const store = new PluginStore(paths);
+    const core = new CoreManager(paths);
+    vi.spyOn(core, 'validateConfig').mockResolvedValue({ ok: true, output: '' });
+    vi.spyOn(core, 'reloadOrRestart').mockRejectedValueOnce(new Error('reload failed'))
+      .mockResolvedValueOnce({ running: true, lastError: 'port conflict', mixedPort: 17897,
+        hostingMode: 'embedded', version: 'test', controllerUrl: 'http://127.0.0.1:19097',
+        launchAgentInstalled: false, launchAgentLoaded: false, geoReady: true });
+    const manager = new ProfileManager(paths, store, core);
+    writeFileAtomic(paths.runtimeConfigFile, direct);
+    for (const message of ['reload failed', 'port conflict']) {
+      await expect(manager.importLocal({ name: 'bad', content: reject })).rejects.toThrow(message);
+      expect(readFileSync(paths.runtimeConfigFile, 'utf8')).toBe(direct);
+      expect(manager.list().items).toHaveLength(0);
+    }
+  });
+
   it('imports, selects, updates, edits and deletes profiles with subscription metadata', async () => {
     const paths = fixtures();
     const store = new PluginStore(paths);
@@ -121,6 +139,24 @@ describe('profiles and runtime config', () => {
     expect(reload).toHaveBeenCalledTimes(7);
   });
 
+  it('publishes only the exact candidate that passed validation during overlapping writes', async () => {
+    const paths = fixtures();
+    const core = new CoreManager(paths);
+    const first = Promise.withResolvers<{ ok: boolean; output: string }>();
+    const second = Promise.withResolvers<{ ok: boolean; output: string }>();
+    const validate = vi.spyOn(core, 'validateConfig').mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const settings = createDefaultSettings('test');
+    const a = applyRuntimeConfig(paths, core, settings, direct, null);
+    const b = applyRuntimeConfig(paths, core, settings, reject, null);
+    first.resolve({ ok: true, output: '' });
+    const accepted = await a;
+    second.resolve({ ok: false, output: 'invalid' });
+    expect((await b).ok).toBe(false);
+    expect(readFileSync(paths.runtimeConfigFile, 'utf8')).toBe(accepted.yamlText);
+    expect(validate.mock.calls[0]![0]).not.toBe(validate.mock.calls[1]![0]);
+    for (const [file] of validate.mock.calls) expect(existsSync(file)).toBe(false);
+  });
+
   it('keeps the current runtime when candidate YAML fails parsing or validation', async () => {
     const paths = fixtures();
     const core = new CoreManager(paths);
@@ -133,7 +169,9 @@ describe('profiles and runtime config', () => {
     expect(await applyRuntimeConfig(paths, core, settings, invalidRule, null)).toMatchObject({
       ok: false, validationOutput: 'invalid rule', error: 'Mihomo rejected the runtime config'
     });
-    expect(validate).toHaveBeenCalledWith(paths.runtimeCandidateFile);
+    const candidate = validate.mock.calls[0]![0];
+    expect(candidate).toContain(paths.runtimeCandidateFile);
+    expect(existsSync(candidate)).toBe(false);
     expect(existsSync(paths.runtimeCandidateFile)).toBe(false);
     expect(readFileSync(paths.runtimeConfigFile, 'utf8')).toBe(direct);
   });
@@ -196,6 +234,22 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
     .toMatchObject({ activeProfileId: secondId, core: { running: true, hostingMode: 'embedded' } });
   expect((await call(TOOL_NAMES.APP_PROFILES_RUNTIME_PREVIEW, {})).structuredContent)
     .toMatchObject({ yamlText: expect.stringContaining('MATCH,REJECT') });
+  await call(TOOL_NAMES.APP_PROFILES_EDIT_META, { id: secondId, patch: { name: 'https://example.test/sub?token=private' } });
+  for (const name of [TOOL_NAMES.OPEN_UI, TOOL_NAMES.GET_STATUS]) {
+    const result = await call(name, {});
+    expect(result.structuredContent).toMatchObject({ activeProfileName: null });
+    expect(JSON.stringify(result)).not.toMatch(/private|stdio-test-secret/);
+  }
+  await call(TOOL_NAMES.APP_PROFILES_EDIT_META, { id: secondId, patch: { name: 'Second' } });
+  const settingsText = readFileSync(paths.settingsFile, 'utf8');
+  try {
+    writeFileAtomic(paths.settingsFile, 'private-token-invalid-json');
+    const failed = await call(TOOL_NAMES.GET_STATUS, {});
+    expect(failed.isError).toBe(true);
+    expect(JSON.stringify(failed)).not.toContain('private');
+  } finally {
+    writeFileAtomic(paths.settingsFile, settingsText);
+  }
   const firstPid = store.readLock()?.pid;
   expect(firstPid).toBeTypeOf('number');
   expect((await call(TOOL_NAMES.APP_SETTINGS_UPDATE, { patch: { logLevel: 'warning' } })).structuredContent)
@@ -207,6 +261,10 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect((await call(TOOL_NAMES.APP_PROXIES_SET_MODE, { mode: 'global' })).structuredContent)
     .toEqual({ mode: 'global' });
   expect(store.loadSettings().mode).toBe('global');
+  const cleared = await call(TOOL_NAMES.APP_SETTINGS_UPDATE, { patch: { httpPort: null, socksPort: null } });
+  expect(cleared.isError).toBeFalsy();
+  expect(cleared.structuredContent).not.toHaveProperty('httpPort');
+  expect(cleared.structuredContent).not.toHaveProperty('socksPort');
   const savedOverride = await call(TOOL_NAMES.APP_OVERRIDES_SAVE, {
     name: 'Global Merge', kind: 'merge', scope: 'global', enabled: true,
     content: 'prepend-rules:\n  - DOMAIN,override.test,DIRECT\n'
@@ -218,6 +276,12 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect((await call(TOOL_NAMES.APP_OVERRIDES_DRY_RUN, {
     draft: { kind: 'script', scope: 'global', content: 'function main(cfg, name) { console.log(name); return cfg; }' }
   })).structuredContent).toMatchObject({ valid: true, consoleLogs: [expect.stringContaining('Second')] });
+  const scoped = await call(TOOL_NAMES.APP_OVERRIDES_SAVE, {
+    id: overrideId, name: 'Profile Merge', kind: 'merge', scope: 'profile', enabled: true,
+    content: 'prepend-rules:\n  - DOMAIN,override.test,DIRECT\n'
+  });
+  expect(scoped.isError).toBeFalsy();
+  expect(readFileSync(paths.runtimeConfigFile, 'utf8')).not.toContain('override.test');
   expect((await call(TOOL_NAMES.APP_RULES_GET, {})).structuredContent)
     .toMatchObject({ rules: expect.any(Array), providers: expect.any(Object) });
   expect((await call(TOOL_NAMES.APP_TELEMETRY_POLL, {})).structuredContent)
@@ -232,6 +296,31 @@ it('exposes the M1 tools, UI resource and typed responses over real stdio', asyn
   expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
 });
 
+it('keeps existing vendor files when a forced download fails during decompression', async () => {
+  const { dataDir } = fixtures();
+  mkdirSync(join(dataDir, 'scripts'), { recursive: true });
+  copyFileSync(join(root, 'scripts/prepare-assets.mjs'), join(dataDir, 'scripts/prepare-assets.mjs'));
+  const vendor = join(dataDir, 'vendor');
+  writeFileAtomic(join(vendor, 'mihomo'), 'working');
+  writeFileAtomic(join(vendor, 'mihomo-version.json'), '{}');
+  const script = `
+    import { createHash } from 'node:crypto';
+    process.argv.push('--force');
+    globalThis.fetch = async url => url.includes('api.github.com')
+      ? Response.json({ assets: [{ name: 'mihomo-darwin-' + (process.arch === 'arm64' ? 'arm64' : 'amd64') + '-v1.gz',
+          digest: 'sha256:' + createHash('sha256').update('invalid gzip').digest('hex'),
+          browser_download_url: 'https://example.test/asset' }] })
+      : new Response('invalid gzip');
+    await import('./scripts/prepare-assets.mjs');
+  `;
+  await expect(exec(process.execPath, ['--input-type=module', '-e', script.replace('digest:', 'missing:')], { cwd: dataDir }))
+    .rejects.toThrow(/Missing Mihomo SHA256/);
+  await expect(exec(process.execPath, ['--input-type=module', '-e', script], { cwd: dataDir }))
+    .rejects.toThrow(/incorrect header check/);
+  expect(readFileSync(join(vendor, 'mihomo'), 'utf8')).toBe('working');
+  expect(readdirSync(vendor).sort()).toEqual(['mihomo', 'mihomo-version.json']);
+});
+
 it('installs the bundle, UI, manifest and logo without vendor assets when requested', async () => {
   const { dataDir: target } = fixtures();
   const { stdout } = await exec(process.execPath, ['scripts/install-plugin.mjs', `--target=${target}`, '--skip-vendor'], {
@@ -240,6 +329,7 @@ it('installs the bundle, UI, manifest and logo without vendor assets when reques
   expect(stdout).toContain(`Installed Clashtool to ${target}`);
   for (const [source, destination] of [
     ['packages/server/dist/server.mjs', 'dist/server.mjs'],
+    ['packages/server/node_modules/@jitl/quickjs-singlefile-cjs-release-sync/LICENSE', 'licenses/quickjs.txt'],
     ['packages/ui/dist/index.html', 'dist/ui/index.html'],
     ['plugin-manifest/plugin.json', 'plugin.json'],
     ['plugin-manifest/mcp_config.json', 'mcp_config.json'],

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Pause, Play, Trash2 } from 'lucide-react';
 import type { LogEntry, LogLevel } from '@clashtool/shared';
+import { startTelemetryPolling } from '../api.js';
 import type { PageProps } from '../App.js';
 import { Badge, Button, Card, EmptyState, Input, SectionHeader, Select } from '../components/primitives.js';
 import { useI18n } from '../i18n/index.js';
@@ -29,32 +30,15 @@ export function LogsPage({ api, bootstrap, busy, notify, run }: PageProps) {
   const running = bootstrap.core.running;
 
   useEffect(() => {
-    if (!running || paused) return;
-    let cancelled = false;
-    const pull = async () => {
-      try {
-        const res = await api.pollTelemetry({
-          sinceLogId: lastLogIdRef.current > 0 ? lastLogIdRef.current : undefined,
-          logLevel: level
-        });
-        if (cancelled) return;
-        if (res.lastLogId > lastLogIdRef.current) lastLogIdRef.current = res.lastLogId;
-        if (res.logs.length > 0) {
-          setLogs((prev) => {
-            const seen = new Set(prev.map((item) => item.id));
-            const merged = [...prev, ...res.logs.filter((item) => !seen.has(item.id))];
-            return merged.length > MAX_CLIENT_LOGS ? merged.slice(merged.length - MAX_CLIENT_LOGS) : merged;
-          });
-        }
-      } catch {}
-    };
-    void pull();
-    const timer = setInterval(() => { void pull(); }, 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [api, running, paused, level]);
+    if (!running || paused || busy) return;
+    return startTelemetryPolling(() => api.pollTelemetry({
+      sinceLogId: lastLogIdRef.current || undefined,
+      logLevel: level
+    }), (res) => {
+      lastLogIdRef.current = res.lastLogId;
+      if (res.logs.length) setLogs(prev => [...prev, ...res.logs].slice(-MAX_CLIENT_LOGS));
+    });
+  }, [api, running, paused, level, busy]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -66,7 +50,7 @@ export function LogsPage({ api, bootstrap, busy, notify, run }: PageProps) {
     if (!paused && boxRef.current) {
       boxRef.current.scrollTop = boxRef.current.scrollHeight;
     }
-  }, [filtered.length, paused]);
+  }, [filtered, paused]);
 
   if (!running) {
     return <EmptyState title={t('logs.title')} description={t('logs.stopped')} />;

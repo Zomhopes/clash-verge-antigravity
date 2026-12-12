@@ -444,7 +444,7 @@ export async function runAppWatcherLoop(options: AppWatcherLoopOptions): Promise
           continue;
         }
         if (launchingAt > 0 && Date.now() - launchingAt >= 4000) {
-          launchingAt = 0;
+          await triggerExitCheck('launch timeout');
         }
         await sleep(pollIdleMs);
       } else {

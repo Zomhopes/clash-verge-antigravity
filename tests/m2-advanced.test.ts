@@ -46,9 +46,13 @@ describe('M2 OverrideEngine', () => {
       'prepend-rules': ['DOMAIN,first.test,REJECT'],
       'append-rules': ['MATCH,PROXY'],
       dns: { ipv6: false },
-      __proto__: { polluted: true }
+      ['__proto__']: { polluted: true },
+      'prepend-__proto__': ['unsafe'],
+      'append-constructor': ['unsafe']
     } as Record<string, unknown>);
 
+    expect(Object.hasOwn(merged, '__proto__')).toBe(false);
+    expect(Object.hasOwn(merged, 'constructor')).toBe(false);
     expect(merged.rules).toEqual(['DOMAIN,first.test,REJECT', 'DOMAIN,mid.test,DIRECT', 'MATCH,PROXY']);
     expect(merged.dns).toEqual({ enable: true, nameserver: ['1.1.1.1'], ipv6: false });
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
@@ -75,6 +79,56 @@ describe('M2 OverrideEngine', () => {
       .toThrow(/timed out/i);
     expect(() => executeScriptOverride({}, 'const x = 1;', 'MissingMain'))
       .toThrow(/must define a main/i);
+  });
+
+  it('keeps console functions in the script realm and rejects dynamic code and async configs', () => {
+    const result = executeScriptOverride({}, `const output = 42, logs = [], stringify = String;
+    function main(config) {
+      console.log(console.log instanceof Function, typeof process, typeof require);
+      return config;
+    }`, 'test');
+    expect(result.consoleLogs).toEqual(['true undefined undefined']);
+    expect(() => executeScriptOverride({}, 'function main() { return eval("({})"); }', 'test')).toThrow(/code generation/i);
+    expect(() => executeScriptOverride({}, 'return {};', 'test')).toThrow();
+    expect(() => executeScriptOverride({}, 'async function main() { return {}; }', 'test')).toThrow(/synchronous/i);
+  });
+
+  it('isolates scripts in separate heaps without host APIs and limits guest memory', () => {
+    const first = executeScriptOverride({}, `function main() {
+      globalThis.saved = 'private';
+      return { types: [typeof WebAssembly, typeof fetch, typeof Buffer, typeof process, typeof require] };
+    }`, 'one');
+    expect(first.config.types).toEqual(Array(5).fill('undefined'));
+    expect(() => executeScriptOverride({}, 'function main() { return ({}).constructor.constructor("return 1")(); }', 'one'))
+      .toThrow(/code generation/i);
+    expect(() => executeScriptOverride({}, 'function main() { return { big: "x".repeat(80 * 1024 * 1024) }; }', 'one'))
+      .toThrow(/memory|limit/i);
+    expect(executeScriptOverride({}, 'function main() { return { saved: typeof saved }; }', 'two').config)
+      .toEqual({ saved: 'undefined' });
+  });
+
+  it('checks script syntax in QuickJS without running top-level code on save', () => {
+    const { paths, store, core } = createFixture();
+    const engine = new OverrideEngine(paths, store, core);
+    expect(() => engine.validateSource('script', 'throw new Error("never run");')).not.toThrow();
+    expect(() => engine.validateSource('script', 'function main(')).toThrow();
+  });
+
+  it('reports unknown profiles and read failures as invalid dry runs without validation', async () => {
+    const { paths, store, core } = createFixture();
+    const engine = new OverrideEngine(paths, store, core);
+    const validate = vi.spyOn(core, 'validateConfig').mockResolvedValue({ ok: true, output: '' });
+    expect(await engine.dryRun({ profileId: 'missing' }, () => '')).toMatchObject({
+      valid: false, error: expect.stringContaining('Unknown profile')
+    });
+    store.saveProfiles({ activeProfileId: 'p', items: [{
+      id: 'p', type: 'local', file: 'p.yaml', name: 'test', updatedAt: 0, updateIntervalHours: 0,
+      userAgent: '', useProxyForUpdate: false, allowInsecure: false
+    }] });
+    expect(await engine.dryRun({}, () => { throw new Error('read failed'); })).toMatchObject({
+      valid: false, error: 'read failed'
+    });
+    expect(validate).not.toHaveBeenCalled();
   });
 
   it('applies full 6-step override pipeline in order and keeps runtime.yaml untouched on dryRun', async () => {
@@ -132,6 +186,11 @@ describe('M2 OverrideEngine', () => {
     expect(dryOk.consoleLogs).toContain('[DraftJS] dryrun-ok');
     expect(dryOk.mergedYaml).toContain('DOMAIN,step4.test,DIRECT');
 
+    const recursive = await engine.dryRun({
+      draft: { kind: 'merge', scope: 'global', content: 'dns: &d\n  child: *d' }
+    }, () => baseYaml);
+    expect(recursive).toMatchObject({ valid: false, error: expect.stringMatching(/circular/i) });
+
     const dryBad = await engine.dryRun({
       profileId: 'p1',
       draft: { kind: 'merge', scope: 'global', content: '- not-a-mapping' }
@@ -180,6 +239,61 @@ describe('M2 Profile auto-update scheduler', () => {
 });
 
 describe('M2 TelemetryHub & proxy probes with real Mihomo', () => {
+  it('retains the error handler when cancelling a pending WebSocket handshake', async () => {
+    const server = createServer();
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const port = (server.address() as { port: number }).port;
+    const hub = new TelemetryHub(() => ({ host: '127.0.0.1', port, secret: 'private' }));
+    hub.poll();
+    hub.poll({ logLevel: 'silent' });
+    hub.dispose();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(hub.getActiveSocketCount()).toBe(0);
+  });
+
+  it('authenticates WebSockets without putting controller secrets in request URLs', async () => {
+    const seen: Array<[string, string | undefined]> = [];
+    const server = createServer();
+    server.on('upgrade', (req, socket) => {
+      seen.push([req.url!, req.headers.authorization]);
+      socket.destroy();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const port = (server.address() as { port: number }).port;
+    const hub = new TelemetryHub(() => ({ host: '127.0.0.1', port, secret: 'private' }));
+    cleanups.push(() => hub.dispose());
+    hub.poll();
+    await vi.waitFor(() => expect(seen).toHaveLength(4));
+    for (const [url, auth] of seen) {
+      expect(url).not.toContain('private');
+      expect(auth).toBe('Bearer private');
+    }
+  });
+
+  it('shares the site timeout across redirects and closes timed-out connections', async () => {
+    let open = 0;
+    const server = createServer((req, res) => {
+      if (req.url === '/start') res.writeHead(302, { Location: '/slow' }).end();
+      else {
+        open++;
+        res.on('close', () => { open--; });
+        setTimeout(() => res.end('late'), 300).unref();
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const port = (server.address() as { port: number }).port;
+    const hub = new TelemetryHub(() => ({ host: '127.0.0.1', port, secret: '' }));
+    const settings = { ...createDefaultSettings('test'), mixedPort: 0 };
+    const sites = Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: 'probe', url: `http://127.0.0.1:${port}/start` }));
+    const results = await hub.testSites(sites, settings, 100);
+    expect(results.map(item => item.id)).toEqual(sites.map(item => item.id));
+    for (const result of results) expect(result.error).toMatch(/timed out/);
+    await vi.waitFor(() => expect(open).toBe(0));
+  });
+
   it('streams WS traffic/logs, disconnects on idle, and probes sites & exit IP through local proxy', async () => {
     const { paths, store, core } = createFixture();
     const settings = {

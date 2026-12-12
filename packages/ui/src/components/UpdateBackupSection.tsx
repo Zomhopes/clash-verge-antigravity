@@ -34,6 +34,7 @@ export function UpdateBackupSection({
 
   const [davUrl, setDavUrl] = useState(settings.webdav.url);
   const [davUser, setDavUser] = useState(settings.webdav.username);
+  const [passphrase, setPassphrase] = useState('');
   const [davPass, setDavPass] = useState(settings.webdav.password);
   const [davDir, setDavDir] = useState(settings.webdav.directory || '/clashtool');
 
@@ -141,7 +142,7 @@ export function UpdateBackupSection({
   async function handleWebDavUpload() {
     setDavBusy(true);
     try {
-      const res = await api.webdavAction({ action: 'upload', config: currentDavConfig() });
+      const res = await api.webdavAction({ action: 'upload', passphrase, config: currentDavConfig() });
       notify('success', t('backup.uploadedOk', { name: res.name ?? '' }));
       const list = await api.webdavAction({ action: 'list', config: currentDavConfig() });
       setEntries(list.entries ?? []);
@@ -157,7 +158,7 @@ export function UpdateBackupSection({
     try {
       let count = 0;
       const ok = await run(async () => {
-        const res = await api.webdavAction({ action: 'restore', name, config: currentDavConfig() });
+        const res = await api.webdavAction({ action: 'restore', name, passphrase, config: currentDavConfig() });
         count = res.profileCount ?? 0;
       });
       if (ok) notify('success', t('backup.restoredOk', { name, count }));
@@ -306,6 +307,11 @@ export function UpdateBackupSection({
                 <Input type="password" value={davPass} onChange={(e) => setDavPass(e.currentTarget.value)} />
               </label>
             </div>
+            <label>
+              {t('backup.passphrase')}
+              <Input type="password" autoComplete="new-password" value={passphrase} onChange={(e) => setPassphrase(e.currentTarget.value)} />
+            </label>
+            <div className="ct-muted">{t('backup.passphraseHint')}</div>
             <div className="ct-row">
               <Button type="submit" size="sm" variant="primary" disabled={busy || davBusy}>
                 {t('backup.saveConfig')}
@@ -314,7 +320,7 @@ export function UpdateBackupSection({
                 <Cloud size={14} aria-hidden />
                 {t('backup.test')}
               </Button>
-              <Button size="sm" disabled={busy || davBusy || !davUrl.trim()} onClick={() => void handleWebDavUpload()}>
+              <Button size="sm" disabled={busy || davBusy || !davUrl.trim() || passphrase.trim().length < 12 || passphrase === davPass} onClick={() => void handleWebDavUpload()}>
                 <Upload size={14} aria-hidden />
                 {t('backup.upload')}
               </Button>
@@ -348,7 +354,7 @@ export function UpdateBackupSection({
                     </div>
                   </div>
                   <div className="ct-row">
-                    <Button size="sm" disabled={busy || davBusy} onClick={() => void handleWebDavRestore(entry.name)}>
+                    <Button size="sm" disabled={busy || davBusy || !passphrase} onClick={() => void handleWebDavRestore(entry.name)}>
                       <RotateCcw size={13} aria-hidden />
                       {t('backup.restore')}
                     </Button>

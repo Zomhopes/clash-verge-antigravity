@@ -439,15 +439,13 @@ export class AssetUpdater {
       ? /-(alpha-[^./]+)\.gz$/i.exec(asset.name)?.[1] ?? release.tag_name
       : release.tag_name;
 
+    const expectedSha = await this.resolveExpectedSha256(release, asset, settings);
+    if (!expectedSha) throw new Error(`Missing SHA256 for ${asset.name}. Mihomo update cancelled.`);
     const downloaded = await this.transport.fetchBuffer(asset.browser_download_url, settings);
     if (!downloaded.length) throw new Error('Downloaded mihomo archive is empty');
-
-    const expectedSha = await this.resolveExpectedSha256(release, asset, settings);
-    if (expectedSha) {
-      const actualSha = sha256Hex(downloaded);
-      if (actualSha !== expectedSha) {
-        throw new Error(`SHA256 mismatch for ${asset.name}: expected ${expectedSha}, got ${actualSha}`);
-      }
+    const actualSha = sha256Hex(downloaded);
+    if (actualSha !== expectedSha) {
+      throw new Error(`SHA256 mismatch for ${asset.name}: expected ${expectedSha}, got ${actualSha}`);
     }
 
     const binaryData = asset.name.endsWith('.gz') ? gunzipSync(downloaded) : downloaded;
@@ -455,7 +453,9 @@ export class AssetUpdater {
 
     mkdirSync(this.updatedBinDir, { recursive: true });
     const tempPath = join(this.updatedBinDir, `mihomo.new.${process.pid}.${randomBytes(6).toString('hex')}`);
-    const backupPath = `${this.updatedMihomoPath}.bak`;
+    const backupPath = `${tempPath}.bak`;
+    let installed = false;
+    let restartAttempted = false;
     const hadPrevious = existsSync(this.updatedMihomoPath);
     const previousMeta = this.readJsonFile<VersionMeta>(this.updatedMihomoMetaPath);
 
@@ -472,6 +472,7 @@ export class AssetUpdater {
       }
 
       renameSync(tempPath, this.updatedMihomoPath);
+      installed = true;
       writeFileAtomic(
         this.updatedMihomoMetaPath,
         JSON.stringify({ version, assetName: asset.name, downloadedAt: Date.now() }, null, 2) + '\n'
@@ -479,8 +480,9 @@ export class AssetUpdater {
 
       const currentStatus = await this.core.getStatus(settings);
       if (currentStatus.running) {
+        restartAttempted = true;
         const restarted = await this.core.restart(settings);
-        if (!restarted.running) {
+        if (!restarted.running || restarted.lastError) {
           throw new Error(restarted.lastError || 'Updated mihomo failed health probe');
         }
       }
@@ -488,6 +490,10 @@ export class AssetUpdater {
       return version;
     } catch (error) {
       rmSync(tempPath, { force: true });
+      if (!installed) {
+        rmSync(backupPath, { force: true });
+        throw error;
+      }
       if (hadPrevious && existsSync(backupPath)) {
         const restoreTmp = `${this.updatedMihomoPath}.restore.${process.pid}`;
         copyFileSync(backupPath, restoreTmp);
@@ -496,13 +502,15 @@ export class AssetUpdater {
         renameSync(restoreTmp, this.updatedMihomoPath);
         if (previousMeta) {
           writeFileAtomic(this.updatedMihomoMetaPath, JSON.stringify(previousMeta, null, 2) + '\n');
+        } else {
+          rmSync(this.updatedMihomoMetaPath, { force: true });
         }
         rmSync(backupPath, { force: true });
       } else if (!hadPrevious) {
         rmSync(this.updatedMihomoPath, { force: true });
         rmSync(this.updatedMihomoMetaPath, { force: true });
       }
-      await this.core.restart(settings).catch(() => {});
+      if (restartAttempted) await this.core.restart(settings).catch(() => {});
       throw new Error(`Mihomo update failed and was rolled back: ${(error as Error).message}`);
     }
   }
@@ -510,7 +518,8 @@ export class AssetUpdater {
   private async updateGeo(settings: Settings): Promise<string> {
     const release = await this.fetchJson<GitHubRelease>(GEO_RELEASE_API, settings);
     const tag = release.tag_name || 'latest';
-    const staged: Array<{ name: string; temp: string; dest: string; bak: string; hadExisting: boolean }> = [];
+    let restartDaemon = false;
+    const staged: Array<{ name: string; temp: string; dest: string; bak: string; hadExisting: boolean; installed: boolean }> = [];
 
     try {
       for (const name of GEO_ASSETS) {
@@ -529,9 +538,9 @@ export class AssetUpdater {
 
         const dest = join(this.paths.mihomoWorkDir, name);
         const temp = `${dest}.new.${process.pid}.${randomBytes(4).toString('hex')}`;
-        const bak = `${dest}.bak`;
+        const bak = `${temp}.bak`;
+        staged.push({ name, temp, dest, bak, hadExisting: existsSync(dest), installed: false });
         writeFileSync(temp, data);
-        staged.push({ name, temp, dest, bak, hadExisting: existsSync(dest) });
       }
 
       for (const item of staged) {
@@ -540,6 +549,7 @@ export class AssetUpdater {
           copyFileSync(item.dest, item.bak);
         }
         renameSync(item.temp, item.dest);
+        item.installed = true;
       }
 
       if (existsSync(this.paths.runtimeConfigFile)) {
@@ -549,23 +559,25 @@ export class AssetUpdater {
         }
       }
 
+      const status = await this.core.getStatus(settings);
+      if (status.running) {
+        restartDaemon = status.hostingMode === 'launch_daemon';
+        const reloaded = restartDaemon ? await this.core.restart(settings) : await this.core.reloadOrRestart(settings, false);
+        if (!reloaded.running || reloaded.lastError) throw new Error(reloaded.lastError || 'Geo reload failed');
+      }
       const now = Date.now();
       const meta = Object.fromEntries(GEO_ASSETS.map((name) => [name, { version: tag, updatedAt: now }]));
       writeFileAtomic(this.geoVersionsPath, JSON.stringify(meta, null, 2) + '\n');
       for (const item of staged) rmSync(item.bak, { force: true });
-
-      const status = await this.core.getStatus(settings);
-      if (status.running) {
-        await this.core.reloadOrRestart(settings, false).catch(() => {});
-      }
       return tag;
     } catch (error) {
       for (const item of staged) {
         rmSync(item.temp, { force: true });
-        if (item.hadExisting && existsSync(item.bak)) {
-          renameSync(item.bak, item.dest);
-        }
+        if (!item.installed) rmSync(item.bak, { force: true });
+        else if (item.hadExisting) renameSync(item.bak, item.dest);
+        else rmSync(item.dest, { force: true });
       }
+      if (restartDaemon) await this.core.restart(settings).catch(() => {});
       throw new Error(`Geo update failed and was rolled back: ${(error as Error).message}`);
     }
   }

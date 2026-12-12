@@ -177,10 +177,11 @@ export function createClashtoolServer(options?: {
     await awaitAutoStart();
     const settings = store.loadSettings();
     const { items, activeProfileId } = profiles.list();
+    const profileName = items.find((item) => item.id === activeProfileId)?.name;
     const [status, proxy] = await Promise.all([core.getStatus(settings), sysProxy.getStatus(settings.sysProxy, settings.mixedPort)]);
     return {
       running: status.running, hostingMode: status.hostingMode, version: status.version, mode: settings.mode,
-      activeProfileName: items.find((item) => item.id === activeProfileId)?.name ?? null,
+      activeProfileName: profileName && !/https?:\/\//i.test(profileName) ? profileName : null,
       mixedPort: settings.mixedPort, sysProxyEnabled: proxy.enabled, tunEnabled: settings.tun.enable,
       silentDaemonEnabled: settings.silentDaemon
     };
@@ -230,20 +231,28 @@ export function createClashtoolServer(options?: {
         throw error;
       }
     }
-    store.saveSettings({ ...next, stopCoreOnExit: !next.silentDaemon });
-    if (next.silentDaemon) core.syncLaunchAgentRunner(next);
-    syncWatcherState(next.silentDaemon);
     if (JSON.stringify(previous.sysProxy) !== JSON.stringify(next.sysProxy)
       || (next.sysProxy.enable && previous.mixedPort !== next.mixedPort)) {
       if (previous.sysProxy.enable || next.sysProxy.enable) {
         const proxyStatus = await sysProxy.apply(next.sysProxy, next.mixedPort);
-        if (proxyStatus.error && next.sysProxy.enable) {
+        if (proxyStatus.error) {
+          if (coreChanged) {
+            const rollback = await syncActiveRuntimeConfig(previous);
+            if (!rollback.ok) throw new Error(rollback.validationOutput.trim() || rollback.error);
+            const status = previous.silentDaemon !== next.silentDaemon
+              ? await core.setSilentDaemon(previous.silentDaemon, previous)
+              : await core.restart(previous);
+            if (!status.running || status.lastError) throw new Error(status.lastError || 'Mihomo rollback failed');
+          }
           throw new Error(proxyStatus.error);
         }
       }
       sysProxy.configureGuard(next.sysProxy, next.mixedPort);
     }
-    return next;
+    const saved = store.saveSettings({ ...next, stopCoreOnExit: !next.silentDaemon });
+    if (saved.silentDaemon) core.syncLaunchAgentRunner(saved);
+    syncWatcherState(saved.silentDaemon);
+    return saved;
   }
 
   register(T.OPEN_UI, 'Open the Clashtool app', empty, publicStatus);
@@ -417,7 +426,8 @@ export function createClashtoolServer(options?: {
     const saved = overrides.save(input);
     const { items: profileItems, activeProfileId } = profiles.list();
     const activeProfile = profileItems.find((item) => item.id === activeProfileId) ?? null;
-    const affectsActive = (saved.scope === 'global' && (saved.enabled || existing?.enabled))
+    const affectsActive = (saved.scope === 'global' && saved.enabled)
+      || (existing?.scope === 'global' && existing.enabled)
       || (activeProfile?.mergeOverrideId === saved.id || activeProfile?.scriptOverrideId === saved.id);
 
     if (affectsActive) {
@@ -555,34 +565,64 @@ export function createClashtoolServer(options?: {
     }, previous);
   });
 
-  async function applyRestoredSettings(previous: Settings, restored: Settings): Promise<void> {
-    assertDistinctPorts(restored);
-    const safeRestored = restored.tun.enable && !(await daemon.isRunning())
-      ? store.updateSettings({ tun: { enable: false } })
-      : restored;
-    const applied = await syncActiveRuntimeConfig(safeRestored);
-    if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
-    const current = await core.getStatus(previous);
-    if (current.running) {
-      const controllerChanged = previous.controllerHost !== safeRestored.controllerHost
-        || previous.controllerPort !== safeRestored.controllerPort
-        || previous.controllerSecret !== safeRestored.controllerSecret;
-      const status = previous.silentDaemon !== safeRestored.silentDaemon
-        ? await core.setSilentDaemon(safeRestored.silentDaemon, safeRestored)
-        : await core.reloadOrRestart(safeRestored, controllerChanged, previous);
-      if (!status.running || status.lastError) {
-        throw new Error(status.lastError || 'Mihomo did not start after restore');
+  async function applyRestoredSettings(result: ReturnType<BackupManager['importLocal']>) {
+    const { previous, settings: restored, profileCount, overrideCount } = result;
+    let coreChanged = false;
+    let proxyChanged = false;
+    const proxyOptions = { allowElevation: false };
+    sysProxy.stopGuard();
+    try {
+      settingsPatch.parse(restored);
+      assertDistinctPorts(restored);
+      const next = restored.tun.enable && !(await daemon.isRunning())
+        ? store.updateSettings({ tun: { enable: false } })
+        : restored;
+      const applied = await syncActiveRuntimeConfig(next);
+      if (!applied.ok) throw new Error(applied.validationOutput.trim() || applied.error);
+      if ((await core.getStatus(previous)).running) {
+        const controllerChanged = previous.controllerHost !== next.controllerHost
+          || previous.controllerPort !== next.controllerPort || previous.controllerSecret !== next.controllerSecret;
+        coreChanged = true;
+        const status = previous.silentDaemon !== next.silentDaemon
+          ? await core.setSilentDaemon(next.silentDaemon, next)
+          : await core.reloadOrRestart(next, controllerChanged, previous);
+        if (!status.running || status.lastError) {
+          throw new Error(status.lastError || 'Mihomo did not start after restore');
+        }
+        await restoreSelectedNodes(next);
       }
-      await restoreSelectedNodes(safeRestored);
-    }
-    if (safeRestored.silentDaemon) core.syncLaunchAgentRunner(safeRestored);
-    if (JSON.stringify(previous.sysProxy) !== JSON.stringify(safeRestored.sysProxy)
-      || (safeRestored.sysProxy.enable && previous.mixedPort !== safeRestored.mixedPort)) {
-      if (previous.sysProxy.enable || safeRestored.sysProxy.enable) {
-        await sysProxy.apply(safeRestored.sysProxy, safeRestored.mixedPort, { allowElevation: false });
+      if ((previous.sysProxy.enable || next.sysProxy.enable)
+        && (JSON.stringify(previous.sysProxy) !== JSON.stringify(next.sysProxy) || previous.mixedPort !== next.mixedPort)) {
+        proxyChanged = true;
+        const proxy = await sysProxy.apply(next.sysProxy, next.mixedPort, proxyOptions);
+        if (proxy.error) throw new Error(proxy.error);
       }
+      if (next.silentDaemon) core.syncLaunchAgentRunner(next);
+      sysProxy.configureGuard(next.sysProxy, next.mixedPort);
+      syncWatcherState(next.silentDaemon);
+      return { ok: true, profileCount, overrideCount };
+    } catch (error) {
+      result.rollback();
+      const failures: string[] = [];
+      if (coreChanged) {
+        try {
+          const status = previous.silentDaemon !== restored.silentDaemon
+            ? await core.setSilentDaemon(previous.silentDaemon, previous)
+            : await core.restart(previous);
+          if (!status.running || status.lastError) throw new Error(status.lastError || 'Mihomo did not restart');
+          await restoreSelectedNodes(previous);
+        } catch (failure) {
+          failures.push(String(failure));
+        }
+      }
+      if (proxyChanged) {
+        const proxy = await sysProxy.apply(previous.sysProxy, previous.mixedPort, proxyOptions);
+        if (proxy.error) failures.push(proxy.error);
+      }
+      sysProxy.configureGuard(previous.sysProxy, previous.mixedPort);
+      if (failures.length) throw new Error(`${String(error)}. Rollback failed: ${failures.join(', ')}`);
+      throw error;
     }
-    sysProxy.configureGuard(safeRestored.sysProxy, safeRestored.mixedPort);
   }
 
   register(T.APP_SERVICE_STATUS, 'Read privileged daemon status', empty, () => daemon.getStatus());
@@ -619,41 +659,23 @@ export function createClashtoolServer(options?: {
     return { filename, content };
   });
   register(T.APP_BACKUP_IMPORT, 'Import local configuration backup', z.object({ content: text }), async ({ content }) => {
-    const previous = store.loadSettings();
-    const snapshot = backup.exportLocal().bundle;
-    const restored = backup.importLocal(content);
-    try {
-      await applyRestoredSettings(previous, restored.settings);
-    } catch (error) {
-      backup.restoreBundleSnapshot(snapshot);
-      await syncActiveRuntimeConfig(previous).catch(() => {});
-      throw error;
-    }
-    return { ok: true, profileCount: restored.profileCount, overrideCount: restored.overrideCount };
+    return applyRestoredSettings(backup.importLocal(content));
   });
   register(T.APP_BACKUP_WEBDAV, 'Manage WebDAV configuration backups', z.object({
     action: z.enum(['test', 'list', 'upload', 'restore', 'delete']),
     name: name.optional(),
-    config: webdavPatch.optional()
-  }), async ({ action, name: backupName, config }) => {
+    config: webdavPatch.optional(),
+    passphrase: text.optional()
+  }), async ({ action, name: backupName, config, passphrase = '' }) => {
     const previous = store.loadSettings();
     const effective = { ...previous.webdav, ...config };
     switch (action) {
       case 'test': return backup.testWebDav(effective);
       case 'list': return backup.listWebDav(effective);
-      case 'upload': return backup.uploadWebDav(effective);
+      case 'upload': return backup.uploadWebDav(effective, passphrase);
       case 'restore': {
         if (!backupName) throw new Error('Backup name is required for restore');
-        const snapshot = backup.exportLocal().bundle;
-        const restored = await backup.restoreWebDav(effective, backupName);
-        try {
-          await applyRestoredSettings(previous, restored.settings);
-        } catch (error) {
-          backup.restoreBundleSnapshot(snapshot);
-          await syncActiveRuntimeConfig(previous).catch(() => {});
-          throw error;
-        }
-        return { ok: true, profileCount: restored.profileCount, overrideCount: restored.overrideCount };
+        return applyRestoredSettings(await backup.restoreWebDav(effective, backupName, passphrase));
       }
       case 'delete': {
         if (!backupName) throw new Error('Backup name is required for delete');
@@ -672,7 +694,9 @@ export function createClashtoolServer(options?: {
         : params.name === T.GET_STATUS ? `Mihomo is ${structuredContent.running ? 'running' : 'stopped'}.` : 'Done.';
       return { content: [{ type: 'text' as const, text: message }], structuredContent };
     } catch (error) {
-      const message = (error as Error).message;
+      const message = params.name === T.OPEN_UI || params.name === T.GET_STATUS
+        ? 'Unable to read Clashtool status.'
+        : error instanceof Error ? error.message : String(error);
       return { isError: true, content: [{ type: 'text' as const, text: message }], structuredContent: { error: message } };
     }
   });
@@ -704,7 +728,7 @@ export function createClashtoolServer(options?: {
       if (disposed) return;
       const synced = await syncActiveRuntimeConfig(settings);
       if (!synced.ok) {
-        reportError(`Active profile failed validation on startup: ${synced.validationOutput.trim() || synced.error}`);
+        reportError('Active profile failed validation on startup. Check the profile in the UI.');
         if (!existsSync(paths.runtimeConfigFile)) {
           await applyRuntimeConfig(paths, core, settings, null, null);
         }
@@ -712,7 +736,7 @@ export function createClashtoolServer(options?: {
       if (disposed) return;
       const status = await core.ensureRunning(settings);
       if (status.lastError) reportError(status.lastError);
-      if (!disposed && status.running) {
+      if (!disposed && status.running && !status.lastError) {
         await restoreSelectedNodes(settings);
         if (!disposed && settings.sysProxy.enable) {
           const sp = await sysProxy.getStatus(settings.sysProxy, settings.mixedPort);
@@ -722,7 +746,7 @@ export function createClashtoolServer(options?: {
         }
       }
       if (!disposed) {
-        sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
+        if (status.running && !status.lastError) sysProxy.configureGuard(settings.sysProxy, settings.mixedPort);
         profiles.startAutoUpdateScheduler(reportError);
         syncWatcherState(settings.silentDaemon);
       }
@@ -838,8 +862,8 @@ export function createAppWatcherHandlers({ paths, store, daemon, core, overrides
         preferCachedService: true
       }).catch(() => undefined)
       : Promise.resolve(undefined);
-    const [status] = await Promise.all([core.ensureRunning(settings), proxyPromise]);
-    if (!status.running || status.lastError) {
+    const [startup] = await Promise.allSettled([core.ensureRunning(settings), proxyPromise]);
+    if (startup.status === 'rejected' || !startup.value.running || startup.value.lastError) {
       if (settings.sysProxy.enable) {
         await sysProxy.apply(
           { ...settings.sysProxy, enable: false },
@@ -847,6 +871,7 @@ export function createAppWatcherHandlers({ paths, store, daemon, core, overrides
           { allowElevation: false, skipStatusRefresh: true }
         ).catch(() => {});
       }
+      if (startup.status === 'rejected') throw startup.reason;
       return;
     }
     if (Object.keys(settings.selectedNodes).length) {
@@ -855,7 +880,7 @@ export function createAppWatcherHandlers({ paths, store, daemon, core, overrides
       );
     }
     if (settings.sysProxy.enable) {
-      void sysProxy.getStatus(settings.sysProxy, settings.mixedPort).then((sp) => {
+      await sysProxy.getStatus(settings.sysProxy, settings.mixedPort).then((sp) => {
         if (!sp.enabled) {
           return sysProxy.apply(settings.sysProxy, settings.mixedPort, { allowElevation: false, skipStatusRefresh: true });
         }

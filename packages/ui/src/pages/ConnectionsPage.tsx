@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pause, Play, Trash2, XCircle } from 'lucide-react';
 import type { ConnectionItem, TelemetryPayload, TrafficPoint } from '@clashtool/shared';
+import { startTelemetryPolling } from '../api.js';
 import type { PageProps } from '../App.js';
 import {
   Badge, Button, Card, EmptyState, Input, Modal, SectionHeader, SegmentedControl, Select
@@ -62,21 +63,9 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
   const running = bootstrap.core.running;
 
   useEffect(() => {
-    if (!running || paused) return;
-    let cancelled = false;
-    const pull = async () => {
-      try {
-        const next = await api.pollTelemetry({ sinceLogId: Number.MAX_SAFE_INTEGER });
-        if (!cancelled) setTelemetry(next);
-      } catch {}
-    };
-    void pull();
-    const timer = setInterval(() => { void pull(); }, 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [api, running, paused]);
+    if (!running || paused || busy) return;
+    return startTelemetryPolling(() => api.pollTelemetry({ sinceLogId: Number.MAX_SAFE_INTEGER }), setTelemetry);
+  }, [api, running, paused, busy]);
 
   const list = useMemo(() => {
     const raw = tab === 'active' ? (telemetry?.activeConnections ?? []) : (telemetry?.closedConnections ?? []);
@@ -109,22 +98,22 @@ export function ConnectionsPage({ api, bootstrap, busy, notify, run }: PageProps
   }
 
   async function closeOne(id: string) {
-    const ok = await run(() => api.closeConnection(id), false);
-    if (ok) {
+    await run(async () => {
+      await api.closeConnection(id);
       if (selected?.id === id) setSelected(null);
       const next = await api.pollTelemetry({ sinceLogId: Number.MAX_SAFE_INTEGER });
       setTelemetry(next);
-    }
+    }, false);
   }
 
   async function closeAll() {
-    const ok = await run(() => api.closeConnection(), false);
-    if (ok) {
+    await run(async () => {
+      await api.closeConnection();
       setSelected(null);
       notify('success', t('app.saved'));
       const next = await api.pollTelemetry({ sinceLogId: Number.MAX_SAFE_INTEGER });
       setTelemetry(next);
-    }
+    }, false);
   }
 
   async function clearClosed() {

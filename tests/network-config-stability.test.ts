@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
@@ -161,6 +162,38 @@ describe('System proxy and app watcher regressions', () => {
     }
   });
 
+  it('waits for a slow proxy before rolling back a rejected watcher start', async () => {
+    const fx = makeWatcherFixture('watcher-throw', true);
+    fx.store.updateSettings({ sysProxy: { enable: true } });
+    writeFileAtomic(fx.paths.runtimeConfigFile, 'proxies: []');
+    const pending = Promise.withResolvers<SysProxyStatus>();
+    fx.sysProxy.apply.mockReturnValueOnce(pending.promise);
+    fx.ensureRunning.mockRejectedValueOnce(new Error('start failed'));
+    const start = fx.onAppStarted().catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(fx.ensureRunning).toHaveBeenCalledOnce());
+    expect(fx.sysProxy.apply).toHaveBeenCalledOnce();
+    pending.resolve(await fx.sysProxy.getStatus(fx.store.loadSettings().sysProxy, 17897));
+    expect(await start).toBe('start failed');
+    expect(fx.sysProxy.apply.mock.calls.map(([config]) => config.enable)).toEqual([true, false]);
+  });
+
+  it('keeps the final proxy recheck inside the watcher start sequence', async () => {
+    const fx = makeWatcherFixture('watcher-recheck', true);
+    const settings = fx.store.updateSettings({ sysProxy: { enable: true } });
+    writeFileAtomic(fx.paths.runtimeConfigFile, 'proxies: []');
+    const pending = Promise.withResolvers<SysProxyStatus>();
+    const status = await fx.sysProxy.apply(settings.sysProxy, 17897);
+    fx.sysProxy.getStatus.mockReturnValueOnce(pending.promise);
+    fx.ensureRunning.mockResolvedValueOnce(fx.running);
+    const done = vi.fn();
+    const start = fx.onAppStarted().then(done);
+    await vi.waitFor(() => expect(fx.sysProxy.getStatus).toHaveBeenCalledOnce());
+    pending.resolve({ ...status, enabled: false });
+    await start;
+    expect(fx.sysProxy.apply).toHaveBeenCalledTimes(3);
+    expect(fx.sysProxy.apply.mock.invocationCallOrder.at(-1)).toBeLessThan(done.mock.invocationCallOrder[0]!);
+  });
+
   it('starts watcher proxy in parallel with core and rolls back on port conflicts', async () => {
     const fx = makeWatcherFixture('watcher-proxy-start', true);
     const settings = fx.store.updateSettings({ sysProxy: { enable: true }, selectedNodes: { Proxy: 'DIRECT' } });
@@ -233,6 +266,37 @@ describe('Network & Startup Stability Regressions', () => {
     cleanups.push(() => sharedFx.core.dispose(true));
   });
 
+  it('bounds closed connection bursts and drops stale telemetry on controller changes', async () => {
+    const { WebSocketServer } = requireServer('ws') as typeof import('ws');
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    const port = (server.address() as { port: number }).port;
+    let secret = 'first';
+    const hub = new TelemetryHub(() => ({ host: '127.0.0.1', port, secret }));
+    cleanups.push(() => {
+      hub.dispose();
+      return new Promise<void>(resolve => server.close(() => resolve()));
+    });
+    server.on('connection', (socket, req) => {
+      if (req.url === '/connections') {
+        socket.send(JSON.stringify({ connections: Array.from({ length: 1000 }, (_, i) => ({ id: String(i) })) }));
+        socket.send(JSON.stringify({ connections: [{ id: 'live' }], uploadTotal: 100 }));
+      } else if (req.url?.startsWith('/logs')) {
+        socket.send(JSON.stringify({ type: 'info', payload: 'first log' }));
+      }
+    });
+    hub.poll();
+    await vi.waitFor(() => {
+      const data = hub.poll();
+      expect(data.logs).toHaveLength(1);
+      expect(data.closedConnections).toHaveLength(200);
+      expect(data.closedConnections[0]?.id).toBe('999');
+      expect(data.closedConnections.at(-1)?.id).toBe('800');
+    });
+    secret = 'second';
+    expect(hub.poll()).toMatchObject({ activeConnections: [], closedConnections: [], logs: [], uploadTotal: 0 });
+  });
+
   it('fetches IP-literal HTTPS subscription via local proxy without TLS SNI crash and accepts valid YAML with text/html header', async () => {
     const httpsServer: HttpsServer = createHttpsServer(certPair, (_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -289,6 +353,49 @@ describe('Network & Startup Stability Regressions', () => {
     expect(() => engine.validateSource('script', 'function main(a, a) { return a; }')).toThrow();
   });
 
+  it('does not install a guard after failed automatic startup', async () => {
+    const fx = makeFixture('guard-failure');
+    fx.store.updateSettings({ sysProxy: { enable: true, guard: true }, mixedPort: 28712, controllerPort: 29712 });
+    const guard = vi.spyOn(SysProxyManager.prototype, 'configureGuard');
+    const apply = vi.spyOn(SysProxyManager.prototype, 'apply').mockRejectedValue(new Error('unexpected apply'));
+    const start = vi.spyOn(CoreManager.prototype, 'ensureRunning').mockResolvedValue({
+      running: false, lastError: 'blocked'
+    } as CoreStatus);
+    try {
+      const { client, server } = await connectServer(fx.homeDir, fx.paths.dataDir, true);
+      await client.callTool({ name: TOOL_NAMES.APP_BOOTSTRAP, arguments: {} });
+      expect(start).toHaveBeenCalledOnce();
+      expect(guard).not.toHaveBeenCalled();
+      fx.store.updateSettings({ sysProxy: { enable: false } });
+      await client.close();
+      await server.close();
+    } finally {
+      fx.store.updateSettings({ sysProxy: { enable: false } });
+      start.mockRestore();
+      guard.mockRestore();
+      apply.mockRestore();
+    }
+  });
+
+  it('destroys unfinished redirect bodies and omits sensitive Location values from errors', async () => {
+    const fx = makeFixture('sub-redirect');
+    let closed = false;
+    const server = createHttpServer((req, res) => {
+      if (req.url === '/invalid') return res.writeHead(302, { Location: 'http://[bad?token=private' }).end();
+      if (req.url === '/end') return res.writeHead(503).end();
+      res.on('close', () => { closed = true; });
+      res.writeHead(302, { Location: '/end' });
+      res.write('unfinished');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const manager = new ProfileManager(fx.paths, fx.store, fx.core);
+    await expect(manager.importUrl({ url, allowInsecure: true })).rejects.toThrow(/503/);
+    await vi.waitFor(() => expect(closed).toBe(true));
+    await expect(manager.importUrl({ url: url + '/invalid', allowInsecure: true })).rejects.toThrow(/^Invalid redirect location$/);
+  });
+
   it('auto-starts cleanly on server open even with corrupt lock file or broken active profile and waits in bootstrap', async () => {
     const fx = makeFixture('auto-start-heal');
     const s = {
@@ -306,12 +413,15 @@ describe('Network & Startup Stability Regressions', () => {
       items: [{ id: 'broken', name: 'Broken', type: 'local', file: 'broken.yaml', updatedAt: 1, updateIntervalHours: 0, useProxyForUpdate: false, userAgent: '', allowInsecure: false }]
     });
 
+    const report = vi.spyOn(console, 'error');
     const { client } = await connectServer(fx.homeDir, fx.paths.dataDir, true);
     const boot = await client.callTool({ name: TOOL_NAMES.APP_BOOTSTRAP, arguments: {} });
     expect(boot.isError).toBeFalsy();
     const coreStatus = (boot.structuredContent as { core: { running: boolean; mixedPort: number } }).core;
     expect(coreStatus.running).toBe(true);
     expect(coreStatus.mixedPort).toBe(28302);
+    expect(report.mock.calls.flat().join(' ')).not.toContain('INVALID_RULE');
+    report.mockRestore();
   });
 
   it('rejects duplicate/occupied ports without killing or hijacking running Mihomo, and syncs mode to runtime.yaml', async () => {
@@ -327,7 +437,9 @@ describe('Network & Startup Stability Regressions', () => {
     });
     const occupiedPort = (blocker.address() as { port: number }).port;
 
+    const foreignRequests: string[] = [];
     const fakeMihomo: HttpServer = createHttpServer((req, res) => {
+      if (req.headers.authorization) foreignRequests.push(req.method!);
       if (req.url === '/version') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ version: 'other-mihomo' }));
@@ -339,6 +451,12 @@ describe('Network & Startup Stability Regressions', () => {
     await new Promise<void>((r) => fakeMihomo.listen(0, '127.0.0.1', r));
     cleanups.push(() => { fakeMihomo.closeAllConnections(); return new Promise<void>((r) => fakeMihomo.close(() => r())); });
     const otherCtrlPort = (fakeMihomo.address() as { port: number }).port;
+
+    const foreign = makeFixture('foreign-controller');
+    const conflict = foreign.store.updateSettings({ mixedPort: 28314, controllerPort: otherCtrlPort });
+    expect((await foreign.core.getStatus(conflict)).running).toBe(false);
+    expect((await foreign.core.ensureRunning(conflict)).lastError).toMatch(/already in use/);
+    expect(foreignRequests).toEqual([]);
 
     const fx = makeFixture('port-guard');
     fx.store.saveSettings({
@@ -373,6 +491,7 @@ describe('Network & Startup Stability Regressions', () => {
       arguments: { patch: { controllerPort: otherCtrlPort } }
     });
     expect(hijackRes.isError).toBe(true);
+    expect(foreignRequests).toEqual([]);
     expect(fx.store.loadSettings().controllerPort).toBe(29303);
 
     // 4. Reject changing controllerPort onto non-Mihomo blocker — keep original Mihomo alive!
@@ -405,6 +524,95 @@ describe('Network & Startup Stability Regressions', () => {
     // 6. Mode switch syncs runtime.yaml
     await client.callTool({ name: TOOL_NAMES.APP_PROXIES_SET_MODE, arguments: { mode: 'global' } });
     expect(readFileSync(fx.paths.runtimeConfigFile, 'utf8')).toContain('mode: global');
+  });
+
+  it('keeps previous settings on failed proxy enable or disable', async () => {
+    const fx = makeFixture('proxy-setting-failure');
+    const { client } = await connectServer(fx.homeDir, fx.paths.dataDir);
+    const apply = vi.spyOn(SysProxyManager.prototype, 'apply').mockResolvedValue({
+      enabled: false, host: '127.0.0.1', port: 17897, activeService: null, allServices: [], guardRunning: false,
+      bypass: [], error: 'proxy rejected'
+    });
+    try {
+      for (const enable of [true, false]) {
+        const previous = fx.store.updateSettings({ sysProxy: { enable: !enable } });
+        const result = await client.callTool({ name: TOOL_NAMES.APP_SETTINGS_UPDATE, arguments: { patch: { sysProxy: { enable } } } });
+        expect(result.isError).toBe(true);
+        expect(fx.store.loadSettings()).toEqual(previous);
+      }
+    } finally {
+      fx.store.updateSettings({ sysProxy: { enable: false } });
+      apply.mockRestore();
+    }
+  });
+
+  it('restores runtime bytes, settings and proxy guard when WebDAV proxy activation fails', async () => {
+    const fx = makeFixture('webdav-rollback');
+    const previous = fx.store.updateSettings({ mixedPort: 28711, controllerPort: 29711 });
+    const passphrase = 'rollback backup key';
+    writeFileAtomic(fx.paths.runtimeConfigFile, 'original: true\n');
+    let snapshot = '';
+    const dav = createHttpServer((req, res) => {
+      if (req.method === 'PUT') {
+        req.setEncoding('utf8');
+        req.on('data', chunk => { snapshot += chunk; });
+        req.on('end', () => res.end());
+      } else res.end(snapshot);
+    });
+    await new Promise<void>((resolve) => dav.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => dav.close(() => resolve())));
+    const port = (dav.address() as { port: number }).port;
+    const { client } = await connectServer(fx.homeDir, fx.paths.dataDir);
+    const apply = vi.spyOn(SysProxyManager.prototype, 'apply').mockImplementation(async config => ({
+      enabled: false, host: config.host, port: 28711, activeService: null, allServices: [], guardRunning: false,
+      bypass: [], error: config.enable ? 'proxy rejected' : undefined
+    }));
+    const guard = vi.spyOn(SysProxyManager.prototype, 'configureGuard');
+    try {
+      const config = { url: `http://127.0.0.1:${port}` };
+      fx.store.updateSettings({ sysProxy: { enable: true } });
+      const upload = await client.callTool({ name: TOOL_NAMES.APP_BACKUP_WEBDAV, arguments: {
+        action: 'upload', config, passphrase
+      } });
+      expect(upload.isError).toBeFalsy();
+      expect(snapshot).not.toContain(previous.controllerSecret);
+      fx.store.updateSettings(previous);
+      const result = await client.callTool({ name: TOOL_NAMES.APP_BACKUP_WEBDAV, arguments: {
+        action: 'restore', name: upload.structuredContent?.name, config, passphrase
+      } });
+      expect(result.structuredContent).toEqual({ error: 'proxy rejected' });
+      expect(fx.store.loadSettings()).toEqual(previous);
+      expect(readFileSync(fx.paths.runtimeConfigFile, 'utf8')).toBe('original: true\n');
+      expect(apply.mock.calls.map(([config]) => config.enable)).toEqual([true, false]);
+      expect(guard).toHaveBeenLastCalledWith(previous.sysProxy, previous.mixedPort);
+    } finally {
+      apply.mockRestore();
+      guard.mockRestore();
+    }
+  });
+
+  it('brings back a previously running core when a restored controller fails to start', async () => {
+    const fx = makeFixture('restart-restore');
+    const previous = fx.store.updateSettings({ mixedPort: 28713, controllerPort: 29713 });
+    const bundle = new BackupManager(fx.paths, fx.store).exportLocal().bundle;
+    bundle.settings.controllerPort = 29714;
+    const { client } = await connectServer(fx.homeDir, fx.paths.dataDir, true);
+    const boot = await client.callTool({ name: TOOL_NAMES.APP_BOOTSTRAP, arguments: {} });
+    expect(boot.structuredContent).toMatchObject({ core: { running: true } });
+    const original = readFileSync(fx.paths.runtimeConfigFile, 'utf8');
+    const reload = vi.spyOn(CoreManager.prototype, 'reloadOrRestart').mockImplementationOnce(async function (this: CoreManager) {
+      await this.stop();
+      throw new Error('controller failed');
+    });
+    try {
+      const result = await client.callTool({ name: TOOL_NAMES.APP_BACKUP_IMPORT, arguments: { content: JSON.stringify(bundle) } });
+      expect(result.structuredContent).toEqual({ error: 'controller failed' });
+      expect(fx.store.loadSettings()).toEqual(previous);
+      expect(readFileSync(fx.paths.runtimeConfigFile, 'utf8')).toBe(original);
+      expect((await fx.core.getStatus(previous)).running).toBe(true);
+    } finally {
+      reload.mockRestore();
+    }
   });
 
   it('rolls back failed backup imports and failed override deletions, and supports nested WebDAV directories', async () => {
@@ -540,6 +748,8 @@ describe('Network & Startup Stability Regressions', () => {
     const fx = makeFixture('updater-daemon-hint');
     const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
     const assetName = `mihomo-darwin-${arch}-v1.20.0.gz`;
+    const archive = gzipSync(Buffer.from('#!/bin/sh\necho v1.20.0\n'));
+    const digest = 'sha256:' + createHash('sha256').update(archive).digest('hex');
     const mockCore = {
       getStatus: async () => ({ running: true, hostingMode: 'launch_daemon' }),
       restart: async () => ({ running: true, hostingMode: 'launch_daemon' }),
@@ -552,10 +762,10 @@ describe('Network & Startup Stability Regressions', () => {
           if (url.includes('mihomo/releases')) {
             return Buffer.from(JSON.stringify({
               tag_name: 'v1.20.0',
-              assets: [{ name: assetName, browser_download_url: `https://example.test/${assetName}` }]
+              assets: [{ name: assetName, digest, browser_download_url: `https://example.test/${assetName}` }]
             }));
           }
-          return gzipSync(Buffer.from('#!/bin/sh\necho v1.20.0\n'));
+          return archive;
         }
       },
       verifyBinary: async () => {}
@@ -747,6 +957,21 @@ describe('Network & Startup Stability Regressions', () => {
     expect(watchFx.store.readWatcherPid()).toBeNull();
   });
 
+  it('times out without stealing an old lock held by a live process', async () => {
+    const fx = makeFixture('live-lock');
+    const path = join(fx.paths.dataDir, 'core-op.lock');
+    const lock = JSON.stringify({ pid: process.pid, token: 'live', startedAt: Date.now() - 60000 });
+    writeFileAtomic(path, lock);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValueOnce(now).mockReturnValueOnce(now).mockReturnValue(now + 16000);
+    try {
+      await expect(fx.core.dispose(false)).rejects.toThrow(/timed out/i);
+      expect(readFileSync(path, 'utf8')).toBe(lock);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('serializes concurrent CoreManager starts via cross-process lock and recovers lockless orphan Mihomo instances', async () => {
     const uid = process.getuid?.() ?? 501;
     expect(parseManagedMihomoPids([
@@ -754,6 +979,8 @@ describe('Network & Startup Stability Regressions', () => {
       `41002 ${uid} /plugin/vendor/mihomo -d /data/mihomo -t -f /data/mihomo/runtime.yaml`,
       `41003 0 /Library/Application Support/clashtool-agy/mihomo -d /data/mihomo -f /data/mihomo/runtime.yaml`,
       `41004 ${uid} /Applications/Other/mihomo -d /other/mihomo -f /other/mihomo/runtime.yaml`,
+      `41006 ${uid} /other/tool -d /data/mihomo -f /data/mihomo/runtime.yaml`,
+      `41007 ${uid} /plugin/vendor/mihomo -d /data/mihomo -f /data/mihomo/runtime.yaml.extra`,
       `41005 ${uid} /plugin/vendor/mihomo -d /data/mihomo -f /data/mihomo/runtime.yaml`
     ].join('\n'), '/data/mihomo', '/data/mihomo/runtime.yaml', {
       currentUid: uid,
@@ -800,6 +1027,31 @@ describe('Network & Startup Stability Regressions', () => {
     expect(restarted.lastError).toBeUndefined();
     expect(await isTcpPortListening('127.0.0.1', settings.mixedPort, 500)).toBe(true);
     await coreC.stop();
+  });
+
+  it('cleans up an abandoned launch that never receives a PID', async () => {
+    const fx = makeFixture('pending-launch');
+    const started = vi.fn(async () => {});
+    const exited = vi.fn(async () => {});
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let checks = 0;
+    try {
+      await runAppWatcherLoop({
+        paths: fx.paths, store: fx.store, checkInitialRunning: false, maxTicks: 2,
+        pollActiveMs: 1, pollIdleMs: 1, confirmExitMs: 1,
+        findAppPids: async () => {
+          if (++checks === 1) return [0];
+          clock.mockReturnValue(now + 5000);
+          return [];
+        },
+        onAppStarted: started, onAppExited: exited
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(started).toHaveBeenCalledOnce();
+    expect(exited).toHaveBeenCalledOnce();
   });
 
   it('waits for an exiting watcher lock during hot restart instead of exiting immediately', async () => {

@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { DAEMON_SOCKET_PATH, DAEMON_SUPPORT_DIR, LAUNCH_DAEMON_LABEL } from '@clashtool/shared';
+import runtime from './runtime.json';
 import { DAEMON_VERSION } from './index.js';
 
 const execFileAsync = promisify(execFile);
@@ -16,7 +17,7 @@ export interface DaemonInstallOptions {
   daemonScriptSource: string;
   mihomoBinarySource: string;
   allowedWorkDir: string;
-  nodePath?: string;
+  nodeArchive: string;
   ownerUid?: number;
   ownerGid?: number;
   supportDir?: string;
@@ -67,6 +68,12 @@ export function generateLaunchDaemonPlist(
 `;
 }
 
+function daemonNodeDigest(): string {
+  const arch = process.arch;
+  if (arch !== 'arm64' && arch !== 'x64') throw new Error('Unsupported daemon architecture');
+  return runtime.sha256[arch];
+}
+
 export function generateInstallScript(options: DaemonInstallOptions): {
   script: string;
   plistContent: string;
@@ -76,13 +83,14 @@ export function generateInstallScript(options: DaemonInstallOptions): {
   const supportDir = options.supportDir ?? DAEMON_SUPPORT_DIR;
   const socketPath = options.socketPath ?? DAEMON_SOCKET_PATH;
   const plistPath = options.plistPath ?? LAUNCH_DAEMON_PLIST_PATH;
-  const nodePath = options.nodePath ?? process.execPath;
+  const nodePath = join(supportDir, 'node');
+  const nodeDigest = daemonNodeDigest();
   const ownerUid = options.ownerUid ?? process.getuid?.() ?? 501;
   const ownerGid = options.ownerGid ?? process.getgid?.() ?? 20;
   if (!Number.isSafeInteger(ownerUid) || ownerUid < 0 || !Number.isSafeInteger(ownerGid) || ownerGid < 0) {
     throw new Error('ownerUid and ownerGid must be non-negative integers');
   }
-  for (const field of [supportDir, socketPath, plistPath, nodePath, options.allowedWorkDir, options.daemonScriptSource, options.mihomoBinarySource]) {
+  for (const field of [supportDir, socketPath, plistPath, options.nodeArchive, options.allowedWorkDir, options.daemonScriptSource, options.mihomoBinarySource]) {
     if (/[\r\n\0]/.test(field)) {
       throw new Error('Daemon install paths must not contain newlines or NUL bytes');
     }
@@ -111,22 +119,39 @@ export function generateInstallScript(options: DaemonInstallOptions): {
   const lines = [
     '#!/bin/sh',
     'set -eu',
+    'umask 077',
+    `SUPPORT=${shellQuote(supportDir)}`,
+    '[ ! -L "$SUPPORT" ] || exit 1',
+    '/bin/mkdir -p "$SUPPORT"',
+    '[ "$(/usr/bin/stat -f %u "$SUPPORT")" = 0 ] || exit 1',
+    '/bin/chmod 0755 "$SUPPORT"',
+    'STAGE=$(/usr/bin/mktemp -d "$SUPPORT/install.XXXXXXXX")',
+    `trap '/bin/rm -rf "$STAGE"' EXIT`,
+    'TMP_NODE="$STAGE/node"',
+    'TMP_DAEMON="$STAGE/daemon.mjs"',
+    'TMP_MIHOMO="$STAGE/mihomo"',
+    `/bin/cat ${shellQuote(options.nodeArchive)} > "$STAGE/node.tar.gz"`,
+    `/bin/cat ${shellQuote(options.daemonScriptSource)} > "$TMP_DAEMON"`,
+    `/bin/cat ${shellQuote(options.mihomoBinarySource)} > "$TMP_MIHOMO"`,
+    'verify() {',
+    '  hash=$(/usr/bin/shasum -a 256 < "$1")',
+    '  [ "${hash%% *}" = "$2" ] || { echo "Invalid SHA256: $1" >&2; exit 1; }',
+    '}',
+    `verify "$STAGE/node.tar.gz" ${nodeDigest}`,
+    `verify "$TMP_DAEMON" ${createHash('sha256').update(readFileSync(options.daemonScriptSource)).digest('hex')}`,
+    `verify "$TMP_MIHOMO" ${createHash('sha256').update(readFileSync(options.mihomoBinarySource)).digest('hex')}`,
+    `/usr/bin/tar -xOzf "$STAGE/node.tar.gz" node-v${runtime.version}-darwin-${process.arch}/bin/node > "$TMP_NODE"`,
+    '/usr/sbin/chown root:wheel "$TMP_NODE" "$TMP_DAEMON" "$TMP_MIHOMO"',
+    '/bin/chmod 0755 "$TMP_NODE" "$TMP_MIHOMO"',
+    '/bin/chmod 0644 "$TMP_DAEMON"',
+    '/usr/bin/codesign --force --sign - "$TMP_MIHOMO"',
+    `[ ! -L ${shellQuote(logsDir)} ] || exit 1`,
+    `/bin/mkdir -p ${shellQuote(logsDir)}`,
+    `/bin/chmod 0750 ${shellQuote(logsDir)}`,
     `/bin/launchctl bootout system/${LAUNCH_DAEMON_LABEL} 2>/dev/null || true`,
     '/bin/sleep 0.3',
-    `/bin/mkdir -p ${shellQuote(supportDir)} ${shellQuote(logsDir)}`,
-    `/usr/sbin/chown root:wheel ${shellQuote(supportDir)} ${shellQuote(logsDir)}`,
-    `/bin/chmod 0755 ${shellQuote(supportDir)}`,
-    `/bin/chmod 0750 ${shellQuote(logsDir)}`,
-    `TMP_DAEMON=${shellQuote(installedDaemonScript + '.tmp')}`,
-    `/bin/cp ${shellQuote(options.daemonScriptSource)} "$TMP_DAEMON"`,
-    '/usr/sbin/chown root:wheel "$TMP_DAEMON"',
-    '/bin/chmod 0644 "$TMP_DAEMON"',
+    `/bin/mv -f "$TMP_NODE" ${shellQuote(nodePath)}`,
     `/bin/mv -f "$TMP_DAEMON" ${shellQuote(installedDaemonScript)}`,
-    `TMP_MIHOMO=${shellQuote(installedMihomo + '.tmp')}`,
-    `/bin/cp ${shellQuote(options.mihomoBinarySource)} "$TMP_MIHOMO"`,
-    '/usr/sbin/chown root:wheel "$TMP_MIHOMO"',
-    '/bin/chmod 0755 "$TMP_MIHOMO"',
-    '/usr/bin/codesign --force --sign - "$TMP_MIHOMO" >/dev/null 2>&1 || true',
     `/bin/mv -f "$TMP_MIHOMO" ${shellQuote(installedMihomo)}`,
     `cat <<'__CT_CONFIG_EOF__' > ${shellQuote(configPath + '.tmp')}`,
     configJson.trimEnd(),
@@ -175,9 +200,18 @@ async function runPrivilegedScript(
   const scriptPath = join(dir, 'run.sh');
   try {
     writeFileSync(scriptPath, scriptContent, { mode: 0o700 });
-    const command = `/bin/sh ${shellQuote(scriptPath)}`;
+    const hash = createHash('sha256').update(scriptContent).digest('hex');
+    const command = [
+      'set -eu',
+      'tmp=$(/usr/bin/mktemp /private/tmp/clashtool.XXXXXXXX)',
+      `trap '/bin/rm -f "$tmp"' EXIT`,
+      `/bin/cat ${shellQuote(scriptPath)} > "$tmp"`,
+      'actual=$(/usr/bin/shasum -a 256 < "$tmp")',
+      `[ "\${actual%% *}" = "${hash}" ] || exit 1`,
+      '/bin/sh "$tmp"'
+    ].join('; ');
     const appleScript = `do shell script ${JSON.stringify(command)} with administrator privileges`;
-    await execFn('osascript', ['-e', appleScript]);
+    await execFn('/usr/bin/osascript', ['-e', appleScript]);
   } catch (error) {
     const err = error as Error & { stderr?: string; stdout?: string };
     const detail = (err.stderr || err.stdout || '').trim();
@@ -197,6 +231,12 @@ export async function installPrivilegedDaemon(
   }
   if (!existsSync(options.mihomoBinarySource)) {
     throw new Error(`Missing mihomo binary: ${options.mihomoBinarySource}`);
+  }
+  if (!existsSync(options.nodeArchive)) {
+    throw new Error('Missing daemon Node archive. Install a complete plugin package or run pnpm prepare:assets.');
+  }
+  if (createHash('sha256').update(readFileSync(options.nodeArchive)).digest('hex') !== daemonNodeDigest()) {
+    throw new Error('Invalid SHA256 for daemon Node archive. Check the plugin architecture and package integrity.');
   }
   const { script } = generateInstallScript(options);
   await runPrivilegedScript(script, execFn);

@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes, scrypt } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { BackupEntry, OverrideItem, ProfileItem, Settings, WebDavConfig } from '@clashtool/shared';
@@ -46,6 +47,45 @@ function formatBackupFilename(date = new Date()): string {
   return `clashtool-backup-${stamp}.json`;
 }
 
+const ENCRYPTED_FORMAT = 'clashtool-scrypt-aes256gcm-v1';
+
+function backupKey(passphrase: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(passphrase, salt, 32, { N: 65536, r: 8, p: 1, maxmem: 128 * 1024 * 1024 },
+      (error, key) => error ? reject(error) : resolve(key));
+  });
+}
+
+async function encryptBackup(content: string, passphrase: string): Promise<string> {
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', await backupKey(passphrase, salt), iv);
+  const data = Buffer.concat([cipher.update(content, 'utf8'), cipher.final()]);
+  return JSON.stringify({
+    format: ENCRYPTED_FORMAT, salt: salt.toString('base64'), iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64')
+  });
+}
+
+async function decryptBackup(raw: string, passphrase: string): Promise<string> {
+  const envelope = JSON.parse(raw);
+  if (envelope?.format !== ENCRYPTED_FORMAT) {
+    throw new Error('Unsupported or unencrypted WebDAV backup. Import trusted legacy JSON locally.');
+  }
+  try {
+    const { salt, iv, tag, data } = envelope;
+    if (![salt, iv, tag, data].every(value => typeof value === 'string')) throw new Error();
+    const saltBytes = Buffer.from(salt, 'base64');
+    const ivBytes = Buffer.from(iv, 'base64');
+    if (saltBytes.length !== 16 || ivBytes.length !== 12) throw new Error();
+    const decipher = createDecipheriv('aes-256-gcm', await backupKey(passphrase, saltBytes), ivBytes, { authTagLength: 16 });
+    decipher.setAuthTag(Buffer.from(tag, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
+  } catch {
+    throw new Error('Cannot decrypt WebDAV backup. Check the passphrase and file integrity.');
+  }
+}
+
 function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: string; segments: string[] } {
   const rawUrl = config.url.trim();
   if (!rawUrl) throw new Error('WebDAV URL is required');
@@ -55,8 +95,9 @@ function normalizeWebDavUrl(config: WebDavConfig): { baseUrl: string; dirUrl: st
   } catch {
     throw new Error('Invalid WebDAV URL');
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('WebDAV URL must use http or https');
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(loopback && parsed.protocol === 'http:')) {
+    throw new Error('WebDAV requires HTTPS outside localhost');
   }
   const baseUrl = rawUrl.replace(/\/+$/, '');
   const rawSegments = (config.directory || '/clashtool')
@@ -160,7 +201,7 @@ export class BackupManager {
     };
   }
 
-  importLocal(rawContent: string): { settings: Settings; profileCount: number; overrideCount: number } {
+  importLocal(rawContent: string) {
     ensureAppDirs(this.paths);
     let parsed: unknown;
     try {
@@ -201,14 +242,14 @@ export class BackupManager {
     }
     for (const item of bundle.profilesState.items) {
       const safe = assertSafeDataFile(item.file, 'profile');
-      if (!(safe in profileFiles)) {
+      if (!Object.hasOwn(profileFiles, safe)) {
         throw new Error(`Backup is missing profile file: ${safe}`);
       }
     }
     const overrides = Array.isArray(bundle.overrides) ? bundle.overrides : [];
     for (const item of overrides) {
       const safe = assertSafeDataFile(item.file, 'override');
-      if (!(safe in overrideFiles)) {
+      if (!Object.hasOwn(overrideFiles, safe)) {
         throw new Error(`Backup is missing override file: ${safe}`);
       }
     }
@@ -217,67 +258,73 @@ export class BackupManager {
       throw new Error(`Backup activeProfileId does not exist in profiles: ${activeProfileId}`);
     }
 
-    for (const [fileName, fileContent] of Object.entries(profileFiles)) {
-      writeFileAtomic(join(this.paths.profilesDir, fileName), fileContent);
-    }
-    for (const [fileName, fileContent] of Object.entries(overrideFiles)) {
-      writeFileAtomic(join(this.paths.overridesDir, fileName), fileContent);
+    const profiles = new Set(bundle.profilesState.items.map(item => item.file));
+    const scripts = new Set(overrides.map(item => item.file));
+    if (Object.keys(profileFiles).some(file => !profiles.has(file))
+      || Object.keys(overrideFiles).some(file => !scripts.has(file))) {
+      throw new Error('Backup contains unreferenced files');
     }
 
-    this.store.saveProfiles({
-      activeProfileId,
-      items: bundle.profilesState.items
-    });
-    this.store.saveOverrides(overrides);
-
+    // Capture the actual destinations, including files absent from the previous indexes.
     const existing = this.store.loadSettings();
-    const mergedSettings = this.store.saveSettings({
-      ...existing,
-      ...bundle.settings,
-      controllerSecret: bundle.settings.controllerSecret || existing.controllerSecret,
-      sysProxy: { ...existing.sysProxy, ...bundle.settings.sysProxy },
-      tun: { ...existing.tun, ...bundle.settings.tun },
-      dns: { ...existing.dns, ...bundle.settings.dns },
-      webdav: { ...existing.webdav, ...bundle.settings.webdav },
-      selectedNodes: bundle.settings.selectedNodes ? { ...bundle.settings.selectedNodes } : {}
-    });
-
-    return {
-      settings: mergedSettings,
-      profileCount: bundle.profilesState.items.length,
-      overrideCount: overrides.length
+    const destinations = [
+      ...[...profiles].map(file => join(this.paths.profilesDir, file)),
+      ...[...scripts].map(file => join(this.paths.overridesDir, file)),
+      this.paths.profilesIndexFile, this.paths.overridesIndexFile, this.paths.settingsFile, this.paths.runtimeConfigFile
+    ];
+    const snapshot = destinations.map(path => ({ path, content: existsSync(path) ? readFileSync(path, 'utf8') : null }));
+    const rollback = () => {
+      const errors: unknown[] = [];
+      for (const { path, content } of snapshot) {
+        try {
+          if (content === null) rmSync(path, { force: true });
+          else writeFileAtomic(path, content);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw new AggregateError(errors, 'Failed to restore backup files');
     };
-  }
 
-  restoreBundleSnapshot(snapshot: ClashtoolBackupBundle): void {
-    ensureAppDirs(this.paths);
-    const currentProfiles = this.store.loadProfiles();
-    const currentOverrides = this.store.loadOverrides();
-    for (const item of currentProfiles.items) {
-      if (!(item.file in snapshot.profileFiles)) {
-        rmSync(join(this.paths.profilesDir, assertSafeDataFile(item.file, 'profile')), { force: true });
+    try {
+      for (const [fileName, fileContent] of Object.entries(profileFiles)) {
+        writeFileAtomic(join(this.paths.profilesDir, fileName), fileContent);
       }
-    }
-    for (const item of currentOverrides) {
-      if (!(item.file in snapshot.overrideFiles)) {
-        rmSync(join(this.paths.overridesDir, assertSafeDataFile(item.file, 'override')), { force: true });
+      for (const [fileName, fileContent] of Object.entries(overrideFiles)) {
+        writeFileAtomic(join(this.paths.overridesDir, fileName), fileContent);
       }
+
+      this.store.saveProfiles({
+        activeProfileId,
+        items: bundle.profilesState.items
+      });
+      this.store.saveOverrides(overrides);
+
+      const mergedSettings = this.store.saveSettings({
+        ...existing,
+        ...bundle.settings,
+        controllerSecret: bundle.settings.controllerSecret || existing.controllerSecret,
+        sysProxy: { ...existing.sysProxy, ...bundle.settings.sysProxy },
+        tun: { ...existing.tun, ...bundle.settings.tun },
+        dns: { ...existing.dns, ...bundle.settings.dns },
+        webdav: { ...existing.webdav, ...bundle.settings.webdav },
+        selectedNodes: bundle.settings.selectedNodes ? { ...bundle.settings.selectedNodes } : {}
+      });
+
+      return {
+        settings: mergedSettings, previous: existing, rollback,
+        profileCount: bundle.profilesState.items.length, overrideCount: overrides.length
+      };
+    } catch (error) {
+      rollback();
+      throw error;
     }
-    for (const [fileName, fileContent] of Object.entries(snapshot.profileFiles)) {
-      writeFileAtomic(join(this.paths.profilesDir, assertSafeDataFile(fileName, 'profile')), fileContent);
-    }
-    for (const [fileName, fileContent] of Object.entries(snapshot.overrideFiles)) {
-      writeFileAtomic(join(this.paths.overridesDir, assertSafeDataFile(fileName, 'override')), fileContent);
-    }
-    this.store.saveProfiles(snapshot.profilesState);
-    this.store.saveOverrides(snapshot.overrides);
-    this.store.saveSettings(snapshot.settings);
   }
 
   private async ensureWebDavDir(config: WebDavConfig): Promise<string> {
     const { baseUrl, dirUrl, segments } = normalizeWebDavUrl(config);
     const probe = await this.fetchFn(dirUrl, {
-      method: 'PROPFIND',
+      method: 'PROPFIND', redirect: 'error',
       headers: webdavHeaders(config, { Depth: '0' }),
       signal: AbortSignal.timeout(15000)
     });
@@ -286,11 +333,11 @@ export class BackupManager {
       for (const segment of segments) {
         current = `${current}/${segment}`;
         const mk = await this.fetchFn(`${current}/`, {
-          method: 'MKCOL',
+          method: 'MKCOL', redirect: 'error',
           headers: webdavHeaders(config),
           signal: AbortSignal.timeout(15000)
         });
-        if (!mk.ok && mk.status !== 405 && mk.status !== 301 && mk.status !== 302) {
+        if (!mk.ok && mk.status !== 405) {
           throw new Error(`WebDAV MKCOL failed with HTTP ${mk.status}`);
         }
       }
@@ -310,7 +357,7 @@ export class BackupManager {
   async listWebDav(config: WebDavConfig): Promise<{ entries: BackupEntry[] }> {
     const dirUrl = await this.ensureWebDavDir(config);
     const res = await this.fetchFn(dirUrl, {
-      method: 'PROPFIND',
+      method: 'PROPFIND', redirect: 'error',
       headers: webdavHeaders(config, { Depth: '1' }),
       signal: AbortSignal.timeout(15000)
     });
@@ -321,12 +368,16 @@ export class BackupManager {
     return { entries: parseWebDavPropfind(xml) };
   }
 
-  async uploadWebDav(config: WebDavConfig): Promise<{ name: string; sizeBytes: number }> {
+  async uploadWebDav(config: WebDavConfig, passphrase: string): Promise<{ name: string; sizeBytes: number }> {
+    if (!passphrase || passphrase.trim().length < 12 || passphrase === config.password) {
+      throw new Error('Use a separate backup passphrase of at least 12 characters');
+    }
     const dirUrl = await this.ensureWebDavDir(config);
-    const { filename, content } = this.exportLocal();
+    const { filename, content: plaintext } = this.exportLocal();
+    const content = await encryptBackup(plaintext, passphrase);
     const targetUrl = `${dirUrl}${encodeURIComponent(filename)}`;
     const res = await this.fetchFn(targetUrl, {
-      method: 'PUT',
+      method: 'PUT', redirect: 'error',
       headers: webdavHeaders(config, { 'content-type': 'application/json; charset=utf-8' }),
       body: content,
       signal: AbortSignal.timeout(30000)
@@ -337,11 +388,12 @@ export class BackupManager {
     return { name: filename, sizeBytes: Buffer.byteLength(content, 'utf8') };
   }
 
-  async restoreWebDav(config: WebDavConfig, name: string): Promise<{ settings: Settings; profileCount: number; overrideCount: number }> {
+  async restoreWebDav(config: WebDavConfig, name: string, passphrase: string) {
+    if (!passphrase) throw new Error('Backup passphrase is required');
     const safeName = assertSafeBackupName(name);
     const { dirUrl } = normalizeWebDavUrl(config);
     const res = await this.fetchFn(`${dirUrl}${encodeURIComponent(safeName)}`, {
-      method: 'GET',
+      method: 'GET', redirect: 'error',
       headers: webdavHeaders(config),
       signal: AbortSignal.timeout(30000)
     });
@@ -349,14 +401,14 @@ export class BackupManager {
       throw new Error(`WebDAV download failed with HTTP ${res.status}`);
     }
     const raw = await res.text();
-    return this.importLocal(raw);
+    return this.importLocal(await decryptBackup(raw, passphrase));
   }
 
   async deleteWebDav(config: WebDavConfig, name: string): Promise<{ ok: boolean }> {
     const safeName = assertSafeBackupName(name);
     const { dirUrl } = normalizeWebDavUrl(config);
     const res = await this.fetchFn(`${dirUrl}${encodeURIComponent(safeName)}`, {
-      method: 'DELETE',
+      method: 'DELETE', redirect: 'error',
       headers: webdavHeaders(config),
       signal: AbortSignal.timeout(15000)
     });

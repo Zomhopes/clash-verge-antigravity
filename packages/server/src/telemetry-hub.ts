@@ -102,7 +102,11 @@ function httpProbe(
           return;
         }
         const elapsed = Date.now() - startedAt;
-        const remaining = Math.max(500, options.timeoutMs - elapsed);
+        const remaining = options.timeoutMs - elapsed;
+        if (remaining <= 0) {
+          finish(new Error(`Request timed out after ${options.timeoutMs} ms`));
+          return;
+        }
         httpProbe(nextUrl, {
           ...options, timeoutMs: remaining, redirectsLeft: redirectsLeft - 1
         }).then(
@@ -288,7 +292,6 @@ export class TelemetryHub {
 
   private buildWsUrl(endpoint: ControllerEndpoint, path: string, query?: Record<string, string>): string {
     const params = new URLSearchParams(query);
-    if (endpoint.secret) params.set('token', endpoint.secret);
     const qs = params.toString();
     return `ws://${controllerAddress(endpoint.host, endpoint.port)}${path}${qs ? `?${qs}` : ''}`;
   }
@@ -300,7 +303,7 @@ export class TelemetryHub {
     }
     for (const socket of this.sockets.values()) {
       try {
-        socket.removeAllListeners();
+        socket.removeAllListeners('message');
         socket.terminate();
       } catch {}
     }
@@ -357,6 +360,14 @@ export class TelemetryHub {
     if (this.endpointKey && this.endpointKey !== nextEndpointKey) {
       this.disconnectAll();
       this.lastConnectAttempt.clear();
+      this.traffic = { ts: 0, up: 0, down: 0 };
+      this.history = [];
+      this.memoryBytes = 0;
+      this.uploadTotal = 0;
+      this.downloadTotal = 0;
+      this.activeConnections.clear();
+      this.closedConnections = [];
+      this.logs = [];
     }
     this.endpointKey = nextEndpointKey;
 
@@ -364,7 +375,7 @@ export class TelemetryHub {
       const existingLogs = this.sockets.get('logs');
       if (existingLogs) {
         try {
-          existingLogs.removeAllListeners();
+          existingLogs.removeAllListeners('message');
           existingLogs.terminate();
         } catch {}
         this.sockets.delete('logs');
@@ -403,14 +414,15 @@ export class TelemetryHub {
           nextActive.set(conn.id, conn);
         }
       }
-      const now = Date.now();
-      for (const [id, prev] of this.activeConnections.entries()) {
-        if (!nextActive.has(id)) {
-          this.closedConnections.unshift({ ...prev, closedAt: now });
-        }
+      const closed: ConnectionItem[] = [];
+      for (const [id, prev] of this.activeConnections) {
+        if (!nextActive.has(id)) closed.push(prev);
       }
-      if (this.closedConnections.length > MAX_CLOSED_CONNECTIONS) {
-        this.closedConnections.length = MAX_CLOSED_CONNECTIONS;
+      if (closed.length) {
+        const closedAt = Date.now();
+        const recent: ConnectionItem[] = closed.slice(-MAX_CLOSED_CONNECTIONS).reverse()
+          .map(item => ({ ...item, closedAt }));
+        this.closedConnections = recent.concat(this.closedConnections.slice(0, MAX_CLOSED_CONNECTIONS - recent.length));
       }
       this.activeConnections = nextActive;
     });

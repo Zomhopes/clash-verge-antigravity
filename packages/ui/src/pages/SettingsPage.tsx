@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { Settings, SysProxyConfig } from '@clashtool/shared';
+import type { SettingsUpdate } from '../api.js';
 import { languageOptions, type PageProps } from '../App.js';
 import { Button, Card, Input, SectionHeader, SegmentedControl, Select, Switch, Textarea } from '../components/primitives.js';
 import { TunDnsSection } from '../components/TunDnsSection.js';
@@ -59,7 +60,7 @@ function SystemSettings({ bootstrap, api, busy, run, notify }: PageProps) {
   </Card>;
 }
 
-function CoreSettings({ settings, busy, save }: { settings: Settings; busy: boolean; save: (patch: Partial<Settings>) => Promise<void> }) {
+function CoreSettings({ settings, busy, save }: { settings: Settings; busy: boolean; save: (patch: SettingsUpdate) => Promise<void> }) {
   const { t } = useI18n();
   const [flags, setFlags] = useState(() => ({
     allowLan: settings.allowLan, ipv6: settings.ipv6, unifiedDelay: settings.unifiedDelay,
@@ -75,8 +76,8 @@ function CoreSettings({ settings, busy, save }: { settings: Settings; busy: bool
     };
     void save({
       ...flags, mixedPort: Number(field('mixedPort')),
-      httpPort: optionalPort('httpPort') as unknown as number | undefined,
-      socksPort: optionalPort('socksPort') as unknown as number | undefined,
+      httpPort: optionalPort('httpPort'),
+      socksPort: optionalPort('socksPort'),
       findProcessMode: field('findProcessMode') as Settings['findProcessMode'], logLevel: field('logLevel') as Settings['logLevel'],
       controllerHost: field('controllerHost'), controllerPort: Number(field('controllerPort')),
       defaultLatencyTestUrl: field('defaultLatencyTestUrl'), defaultLatencyTimeoutMs: Number(field('defaultLatencyTimeoutMs'))
@@ -118,7 +119,7 @@ export function SettingsPage(props: PageProps) {
   const { t } = useI18n();
   const { bootstrap, api, busy, run, notify } = props;
   const { settings } = bootstrap;
-  async function save(patch: Partial<Settings>) {
+  async function save(patch: SettingsUpdate) {
     if (await run(() => api.updateSettings(patch))) notify('success', t('app.saved'));
   }
   const coreKey = JSON.stringify([

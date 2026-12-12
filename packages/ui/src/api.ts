@@ -12,6 +12,34 @@ export type ProfilePatch = Partial<Pick<ProfileItem, 'name' | 'url' | 'userAgent
 type DelayOptions = { url?: string; timeoutMs?: number };
 type Ok = { ok: boolean };
 
+export type SettingsUpdate = Omit<Partial<Settings>, 'httpPort' | 'socksPort'> & {
+  httpPort?: number | null;
+  socksPort?: number | null;
+};
+
+export function startTelemetryPolling(read: () => Promise<TelemetryPayload>, commit: (data: TelemetryPayload) => void) {
+  let stopped = false;
+  let pending = false;
+  const tick = async () => {
+    if (pending || stopped) return;
+    pending = true;
+    try {
+      const data = await read();
+      if (!stopped) commit(data);
+    } catch {
+      // Retry on the next tick when the controller is temporarily unavailable.
+    } finally {
+      pending = false;
+    }
+  };
+  void tick();
+  const timer = setInterval(tick, 1000);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
 export class ClashtoolApi {
   constructor(private readonly mcpApp: McpApp) {}
 
@@ -85,7 +113,7 @@ export class ClashtoolApi {
     return this.call<IpInfoResult>(T.APP_TEST_IP, timeoutMs ? { timeoutMs } : {});
   }
   getSettings() { return this.call<Settings>(T.APP_SETTINGS_GET); }
-  updateSettings(patch: Partial<Settings>) { return this.call<Settings>(T.APP_SETTINGS_UPDATE, { patch }); }
+  updateSettings(patch: SettingsUpdate) { return this.call<Settings>(T.APP_SETTINGS_UPDATE, { patch }); }
   getServiceStatus() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_STATUS); }
   installService() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_INSTALL); }
   uninstallService() { return this.call<DaemonServiceStatus>(T.APP_SERVICE_UNINSTALL); }
@@ -99,7 +127,7 @@ export class ClashtoolApi {
   importBackup(content: string) {
     return this.call<{ ok: boolean; profileCount: number; overrideCount: number }>(T.APP_BACKUP_IMPORT, { content });
   }
-  webdavAction(args: { action: 'test' | 'list' | 'upload' | 'restore' | 'delete'; name?: string; config?: Partial<WebDavConfig> }) {
+  webdavAction(args: { action: 'test' | 'list' | 'upload' | 'restore' | 'delete'; name?: string; passphrase?: string; config?: Partial<WebDavConfig> }) {
     return this.call<{ ok?: boolean; entries?: BackupEntry[]; name?: string; sizeBytes?: number; profileCount?: number }>(
       T.APP_BACKUP_WEBDAV, args
     );

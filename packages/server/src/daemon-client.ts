@@ -95,14 +95,17 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
         },
         (res) => {
           const chunks: Buffer[] = [];
+          res.once('error', reject);
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
           res.on('end', () => {
             const raw = Buffer.concat(chunks).toString('utf8');
             let parsed: Record<string, unknown> = {};
             try {
-              parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+              parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
             } catch {
-              // Keep empty object if non-JSON response.
+              reject(new Error('Invalid privileged daemon response'));
+              return;
             }
             const status = res.statusCode ?? 500;
             if (status >= 200 && status < 300) {
@@ -214,6 +217,7 @@ export class DaemonClient implements DaemonDelegate, SysProxyDaemonDelegate {
     const cliArgs = [
       '--install',
       `--mihomo=${mihomoBinary}`,
+      `--node-archive=${join(this.paths.vendorDir, 'daemon-node.tar.gz')}`,
       `--work-dir=${this.paths.mihomoWorkDir}`,
       `--support-dir=${this.supportDir}`,
       `--socket=${this.socketPath}`

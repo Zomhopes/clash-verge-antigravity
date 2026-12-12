@@ -39,8 +39,8 @@ export class MihomoApiClient {
     return this.request('/configs', { method: 'PATCH', body: JSON.stringify(patch) });
   }
 
-  reloadConfig(configPath: string, force = true): Promise<void> {
-    return this.request(`/configs?force=${force}`, { method: 'PUT', body: JSON.stringify({ path: configPath }) });
+  reloadConfig(config: { path: string } | { payload: string }, force = true): Promise<void> {
+    return this.request(`/configs?force=${force}`, { method: 'PUT', redirect: 'error', body: JSON.stringify(config) });
   }
 
   getProxies(): Promise<{ proxies: Record<string, ProxyNode> }> {

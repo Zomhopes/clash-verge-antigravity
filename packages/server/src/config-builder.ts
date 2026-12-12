@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
 import type { ProfileItem, Settings } from '@clashtool/shared';
 import { parse, stringify } from 'yaml';
@@ -107,18 +108,19 @@ export async function applyRuntimeConfig(
   paths: AppPaths, coreManager: CoreManager, settings: Settings, sourceYaml: string | null,
   profile: ProfileItem | null, overrideHook?: OverridePipelineHook
 ): Promise<{ ok: boolean; yamlText: string; validationOutput: string; error?: string }> {
+  const candidate = `${paths.runtimeCandidateFile}.${randomUUID()}.yaml`;
   let yamlText = '';
   let validationOutput = '';
   try {
     ({ yamlText } = await buildRuntimeConfigObject(sourceYaml, settings, profile, overrideHook));
-    writeFileAtomic(paths.runtimeCandidateFile, yamlText);
-    const validation = await coreManager.validateConfig(paths.runtimeCandidateFile);
+    writeFileAtomic(candidate, yamlText);
+    const validation = await coreManager.validateConfig(candidate);
     validationOutput = validation.output;
     if (!validation.ok) throw new Error('Mihomo rejected the runtime config');
-    renameSync(paths.runtimeCandidateFile, paths.runtimeConfigFile);
+    renameSync(candidate, paths.runtimeConfigFile);
     return { ok: true, yamlText, validationOutput };
   } catch (error) {
-    rmSync(paths.runtimeCandidateFile, { force: true });
+    rmSync(candidate, { force: true });
     return { ok: false, yamlText, validationOutput, error: (error as Error).message };
   }
 }

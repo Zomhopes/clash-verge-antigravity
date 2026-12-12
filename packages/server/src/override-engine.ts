@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import vm from 'node:vm';
+import quickJsVariant from '@jitl/quickjs-singlefile-cjs-release-sync';
+import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core';
 import type { OverrideDryRunResult, OverrideItem, OverrideKind, ProfileItem } from '@clashtool/shared';
 import { buildRuntimeConfigObject, parseConfigMapping, type OverridePipelineHook } from './config-builder.js';
 import type { CoreManager } from './core-manager.js';
@@ -57,7 +58,10 @@ export function mergeYamlConfig(
   patch: Record<string, unknown>
 ): Record<string, unknown> {
   const target: Record<string, unknown> = cloneJsonValue(baseConfig);
+  const ancestors = new Set<object>();
   const applyObject = (dest: Record<string, unknown>, src: Record<string, unknown>): void => {
+    if (ancestors.has(src)) throw new Error('Circular YAML merge alias');
+    ancestors.add(src);
     for (const [key, value] of Object.entries(src)) {
       if (FORBIDDEN_KEYS.has(key)) continue;
       if (key.startsWith('prepend-') && Array.isArray(value)) {
@@ -83,24 +87,41 @@ export function mergeYamlConfig(
         dest[key] = value === undefined ? undefined : cloneJsonValue(value);
       }
     }
+    ancestors.delete(src);
   };
   applyObject(target, patch);
   return target;
 }
 
-function formatLogArgs(args: unknown[]): string {
-  const text = args.map((item) => {
-    if (typeof item === 'string') return item;
-    if (typeof item === 'number' || typeof item === 'boolean' || item === null || item === undefined) {
-      return String(item);
-    }
+const quickJs = await newQuickJSWASMModuleFromVariant(quickJsVariant);
+
+function runGuest(source: string, timeoutMs: number, compileOnly = false): string {
+  const context = quickJs.newContext();
+  try {
+    const deadline = Date.now() + timeoutMs;
+    context.runtime.setMemoryLimit(64 * 1024 * 1024);
+    context.runtime.setMaxStackSize(512 * 1024);
+    context.runtime.setInterruptHandler(() => Date.now() >= deadline);
+    const result = context.evalCode(source, 'clash-override.js', { type: 'global', compileOnly });
     try {
-      return JSON.stringify(item);
-    } catch {
-      return String(item);
+      if (Date.now() >= deadline) throw new Error('Override script timed out');
+      if (result.error) {
+        const message = context.getProp(result.error, 'message');
+        try {
+          throw new Error(context.typeof(message) === 'string' ? context.getString(message) : 'Override script failed');
+        } finally {
+          message.dispose();
+        }
+      }
+      if (compileOnly) return '';
+      if (context.typeof(result.value) !== 'string') throw new Error('Expected a serialized override result');
+      return context.getString(result.value);
+    } finally {
+      result.dispose();
     }
-  }).join(' ');
-  return text.length > MAX_LOG_LENGTH ? `${text.slice(0, MAX_LOG_LENGTH)}…` : text;
+  } finally {
+    context.dispose();
+  }
 }
 
 export function executeScriptOverride(
@@ -109,52 +130,58 @@ export function executeScriptOverride(
   profileName: string,
   timeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS
 ): { config: Record<string, unknown>; consoleLogs: string[] } {
-  const consoleLogs: string[] = [];
-  const pushLog = (level: string, args: unknown[]) => {
-    if (consoleLogs.length >= MAX_CONSOLE_LOGS) return;
-    const prefix = level === 'log' ? '' : `[${level}] `;
-    consoleLogs.push(`${prefix}${formatLogArgs(args)}`);
-  };
-
-  const sandboxConsole = {
-    log: (...args: unknown[]) => pushLog('log', args),
-    info: (...args: unknown[]) => pushLog('info', args),
-    warn: (...args: unknown[]) => pushLog('warn', args),
-    error: (...args: unknown[]) => pushLog('error', args)
-  };
-
-  const context = vm.createContext({
-    console: sandboxConsole,
-    __inputJson: JSON.stringify(config),
-    __profileName: profileName
-  });
-
+  // A fresh WASM runtime per evaluation, with no host bindings or module loader.
   const wrappedSource = `
 "use strict";
-const __config = JSON.parse(__inputJson);
-${scriptSource}
-;(() => {
-  if (typeof main !== 'function') {
-    throw new Error('Override script must define a main(config, profileName) function');
+{
+  const __inputJson = ${JSON.stringify(JSON.stringify(config))};
+  const __profileName = ${JSON.stringify(profileName)};
+  const deny = () => { throw new Error('Dynamic code generation is disabled'); };
+  for (const fn of [function(){}, async function(){}, function*(){}, async function*(){}]) {
+    Object.defineProperty(Object.getPrototypeOf(fn), 'constructor', { value: deny });
   }
-  const __out = main(__config, __profileName);
-  if (!__out || typeof __out !== 'object' || Array.isArray(__out)) {
-    throw new Error('main(config, profileName) must return a config object');
+  globalThis.eval = deny;
+  globalThis.Function = new Proxy(Function, { apply: deny, construct: deny });
+  const __ctLogs = [];
+  const __ctStringify = JSON.stringify;
+  const log = (level) => (...args) => {
+    if (__ctLogs.length >= ${MAX_CONSOLE_LOGS}) return;
+    const text = args.map(item => {
+      if (item === null || typeof item !== 'object') return String(item);
+      try { return __ctStringify(item); } catch { return String(item); }
+    }).join(' ');
+    const prefix = level === 'log' ? '' : '[' + level + '] ';
+    __ctLogs.push(prefix + (text.length > ${MAX_LOG_LENGTH} ? text.slice(0, ${MAX_LOG_LENGTH}) + '…' : text));
+  };
+  globalThis.console = { log: log('log'), info: log('info'), warn: log('warn'), error: log('error') };
+  try {
+    ${scriptSource}
+    ;if (typeof main !== 'function') {
+      throw new Error('Override script must define a main(config, profileName) function');
+    }
+    const __ctOutput = main(JSON.parse(__inputJson), __profileName);
+    if (__ctOutput instanceof Promise) {
+      __ctOutput.catch(() => {});
+      throw new Error('Override main must be synchronous');
+    }
+    __ctStringify({ config: __ctOutput, consoleLogs: __ctLogs });
+  } catch (error) {
+    __ctStringify({ error: String(error?.message ?? error) });
   }
-  return JSON.stringify(__out);
-})();
+}
 `;
 
-  const script = new vm.Script(wrappedSource, { filename: 'clash-override.js' });
-  const rawOutput = script.runInContext(context, { timeout: timeoutMs }) as unknown;
-  if (typeof rawOutput !== 'string') {
-    throw new Error('Override script did not produce a serializable config object');
+  const rawOutput = runGuest(wrappedSource, timeoutMs);
+  const parsed = JSON.parse(rawOutput) as { config?: unknown; consoleLogs: string[]; error?: string };
+  if (parsed.error !== undefined) throw new Error(parsed.error);
+  if (!Array.isArray(parsed.consoleLogs) || parsed.consoleLogs.length > MAX_CONSOLE_LOGS
+    || parsed.consoleLogs.some(line => typeof line !== 'string' || line.length > MAX_LOG_LENGTH + 10)) {
+    throw new Error('Invalid override console output');
   }
-  const parsed: unknown = JSON.parse(rawOutput);
-  if (!isPlainObject(parsed)) {
+  if (!isPlainObject(parsed.config)) {
     throw new Error('Override script must return a plain config object');
   }
-  return { config: parsed, consoleLogs };
+  return { config: parsed.config, consoleLogs: parsed.consoleLogs };
 }
 
 export class OverrideEngine {
@@ -195,7 +222,7 @@ export class OverrideEngine {
       if (content.trim()) parseConfigMapping(content, 'Merge override');
       return;
     }
-    new vm.Script(`"use strict";\n${content}`, { filename: 'clash-override-check.js' });
+    runGuest(`"use strict";\n${content}`, this.scriptTimeoutMs, true);
   }
 
   save(input: SaveOverrideInput): OverrideItem {
@@ -365,7 +392,6 @@ export class OverrideEngine {
     const profile = targetProfileId
       ? profilesState.items.find((entry) => entry.id === targetProfileId) ?? null
       : null;
-    const sourceYaml = profile ? readProfileYaml(profile) : null;
 
     let items = this.list();
     const contentOverrides = new Map<string, string>();
@@ -398,6 +424,8 @@ export class OverrideEngine {
     let consoleLogs: string[] = [];
 
     try {
+      if (targetProfileId && !profile) throw new Error(`Unknown profile: ${targetProfileId}`);
+      const sourceYaml = profile ? readProfileYaml(profile) : null;
       const built = await buildRuntimeConfigObject(sourceYaml, settings, profile, hook);
       mergedYaml = built.yamlText;
       consoleLogs = built.consoleLogs;

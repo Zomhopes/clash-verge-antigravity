@@ -1,4 +1,5 @@
-import { createWriteStream, existsSync, mkdirSync, chmodSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, createWriteStream, renameSync, rmSync, existsSync, mkdirSync, chmodSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
@@ -44,14 +45,22 @@ async function fetchOrThrow(url) {
   return res;
 }
 
-async function downloadFile(url, destPath, gunzip = false) {
+async function downloadFile(url, destPath, gunzip = false, sha256) {
+  if (gunzip && !sha256) throw new Error('Missing Mihomo SHA256');
   const res = await fetchOrThrow(url);
   if (!res.body) throw new Error(`Empty body for ${url}`);
   const nodeStream = Readable.fromWeb(res.body);
-  if (gunzip) {
-    await pipeline(nodeStream, createGunzip(), createWriteStream(destPath));
-  } else {
-    await pipeline(nodeStream, createWriteStream(destPath));
+  const temp = `${destPath}.${process.pid}.tmp`;
+  try {
+    const output = createWriteStream(temp, { flags: 'wx' });
+    const hash = createHash('sha256');
+    if (sha256) nodeStream.on('data', chunk => hash.update(chunk));
+    if (gunzip) await pipeline(nodeStream, createGunzip(), output);
+    else await pipeline(nodeStream, output);
+    if (sha256 && hash.digest('hex') !== sha256) throw new Error(`SHA256 mismatch for ${url}`);
+    renameSync(temp, destPath);
+  } finally {
+    rmSync(temp, { force: true });
   }
 }
 
@@ -78,7 +87,8 @@ async function ensureMihomo(force) {
     throw new Error(`Could not find darwin-${arch} asset in release ${tag}`);
   }
   console.log(`[prepare-assets] Downloading ${asset.name} (${tag})...`);
-  await downloadFile(asset.browser_download_url, targetPath, true);
+  const sha256 = /^sha256:([a-f0-9]{64})$/i.exec(asset.digest ?? '')?.[1]?.toLowerCase();
+  await downloadFile(asset.browser_download_url, targetPath, true, sha256);
   chmodSync(targetPath, 0o755);
   writeFileSync(
     metaPath,
@@ -100,11 +110,22 @@ async function ensureGeo(force) {
   }
 }
 
+async function ensureDaemonNode(force) {
+  const { version, sha256 } = JSON.parse(readFileSync(join(ROOT_DIR, 'packages/daemon/src/runtime.json'), 'utf8'));
+  const expected = sha256[process.arch];
+  if (!expected) throw new Error(`Unsupported architecture: ${process.arch}`);
+  const dest = join(VENDOR_DIR, 'daemon-node.tar.gz');
+  if (!force && existsSync(dest) && createHash('sha256').update(readFileSync(dest)).digest('hex') === expected) return;
+  console.log(`[prepare-assets] Downloading Node v${version} for LaunchDaemon...`);
+  await downloadFile(`https://nodejs.org/dist/v${version}/node-v${version}-darwin-${process.arch}.tar.gz`, dest, false, expected);
+}
+
 async function main() {
   const force = process.argv.includes('--force');
   mkdirSync(VENDOR_DIR, { recursive: true });
   await ensureMihomo(force);
   await ensureGeo(force);
+  await ensureDaemonNode(force);
   console.log('[prepare-assets] All vendor assets ready.');
 }
 

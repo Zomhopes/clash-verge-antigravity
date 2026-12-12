@@ -8,7 +8,8 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
+  renameSync,
+  writeFileSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -129,9 +130,10 @@ export function validateStartRequest(
     throw Object.assign(new Error('No whitelisted mihomo binary is available'), { statusCode: 500 });
   }
 
-  const requestedBinary = typeof body.binaryPath === 'string' && body.binaryPath.trim()
-    ? body.binaryPath.trim()
-    : allowedRealBinaries[0]!;
+  if (body.binaryPath !== undefined && (typeof body.binaryPath !== 'string' || !body.binaryPath.trim())) {
+    throw Object.assign(new Error('Invalid binary path'), { statusCode: 400 });
+  }
+  const requestedBinary = body.binaryPath?.trim() ?? allowedRealBinaries[0]!;
 
   if (requestedBinary.includes('\0')) {
     throw Object.assign(new Error('Invalid binary path'), { statusCode: 400 });
@@ -176,6 +178,9 @@ export function validateStartRequest(
     throw Object.assign(new Error('workDir or configPath does not exist'), { statusCode: 400 });
   }
 
+  if (!statSync(realWorkDir).isDirectory()) {
+    throw Object.assign(new Error('workDir must be a directory'), { statusCode: 400 });
+  }
   if (!isWithinDir(realWorkDir, allowedRealWorkDir)) {
     throw Object.assign(new Error('workDir escapes allowed directory'), { statusCode: 403 });
   }
@@ -196,12 +201,12 @@ export function validateSysProxyRequest(body: Record<string, unknown>, validServ
   if (typeof body.enable !== 'boolean') {
     throw Object.assign(new Error('enable must be a boolean'), { statusCode: 400 });
   }
-  if (typeof body.service !== 'string' || !validServices.includes(body.service)) {
+  if (typeof body.service !== 'string' || body.service.startsWith('-') || !validServices.includes(body.service)) {
     throw Object.assign(new Error('Invalid or unknown network service'), { statusCode: 400 });
   }
   let previousService: string | null = null;
   if (body.previousService !== undefined && body.previousService !== null) {
-    if (typeof body.previousService !== 'string' || !validServices.includes(body.previousService)) {
+    if (typeof body.previousService !== 'string' || body.previousService.startsWith('-') || !validServices.includes(body.previousService)) {
       throw Object.assign(new Error('Invalid previous network service'), { statusCode: 400 });
     }
     previousService = body.previousService;
@@ -225,30 +230,10 @@ export function validateSysProxyRequest(body: Record<string, unknown>, validServ
   return { enable: body.enable, service: body.service, previousService, host: body.host, port: body.port, bypass };
 }
 
-function repairWorkDirOwnership(workDir: string, ownerUid?: number, ownerGid?: number, depth = 0): void {
-  if (process.getuid?.() !== 0 || ownerUid === undefined || ownerGid === undefined || depth > 4) return;
-  try {
-    for (const entry of readdirSync(workDir)) {
-      const fullPath = join(workDir, entry);
-      const st = lstatSync(fullPath);
-      if (st.isSymbolicLink()) continue;
-      if (st.isDirectory()) {
-        if (st.uid === 0) chownSync(fullPath, ownerUid, ownerGid);
-        repairWorkDirOwnership(fullPath, ownerUid, ownerGid, depth + 1);
-      } else if (st.isFile() && st.uid === 0 && st.nlink === 1) {
-        chownSync(fullPath, ownerUid, ownerGid);
-      }
-    }
-  } catch {
-    // Best-effort ownership cleanup so user-mode mihomo can read cache.db and provider dirs after TUN stops.
-  }
-}
-
 export class PrivilegedDaemon {
   private server?: Server;
   private child?: ChildProcess;
   private activeBinary?: string;
-  private activeWorkDir?: string;
   private pending = Promise.resolve();
   private readonly runNetworksetup: (args: string[]) => Promise<{ stdout: string }>;
   private readonly logDir: string;
@@ -264,73 +249,73 @@ export class PrivilegedDaemon {
   }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(fn);
+    const result = this.pending.then(() => {
+      if (!this.server) throw Object.assign(new Error('Daemon is shutting down'), { statusCode: 503 });
+      return fn();
+    });
     this.pending = result.then(() => {}, () => {});
     return result;
   }
 
   private async stopChild(): Promise<void> {
     const child = this.child;
-    const workDir = this.activeWorkDir;
-    this.child = undefined;
-    this.activeBinary = undefined;
-    this.activeWorkDir = undefined;
-    if (!child || !child.pid) return;
-    const pid = child.pid;
-    try {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {
-        return;
-      }
-      const deadline = Date.now() + 2500;
-      while (Date.now() < deadline) {
-        try {
-          process.kill(pid, 0);
-          await delay(50);
-        } catch {
-          break;
-        }
-      }
-      try {
-        process.kill(pid, 'SIGKILL');
-        const killDeadline = Date.now() + 1000;
-        while (Date.now() < killDeadline) {
-          try {
-            process.kill(pid, 0);
-            await delay(50);
-          } catch {
-            break;
-          }
-        }
-      } catch {
-        // Already exited.
-      }
-    } finally {
-      if (workDir) {
-        repairWorkDirOwnership(workDir, this.options.config.ownerUid, this.options.config.ownerGid);
-      }
+    if (!child?.pid) return;
+    for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+      child.kill(signal);
+      const deadline = Date.now() + (signal === 'SIGTERM' ? 2500 : 1000);
+      while (this.child === child && Date.now() < deadline) await delay(50);
+      if (this.child !== child) return;
     }
+    throw new Error('Mihomo did not stop');
   }
 
-  private async startChild(req: { binaryPath: string; workDir: string; configPath: string }): Promise<number> {
-    await this.stopChild();
+  private async prepareWorkDir(source: string, configPath: string): Promise<string> {
+    const dir = join(this.options.supportDir, 'mihomo-data');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o077) !== 0) {
+      throw new Error('Unsafe private Mihomo data directory');
+    }
+    const { ownerUid: uid, ownerGid: gid } = this.options.config;
+    if (process.getuid?.() === 0 && (!uid || gid === undefined)) throw new Error('Missing unprivileged owner');
+    // Read only the required inputs as the requesting user. Never chown or write into their tree.
+    for (const name of ['country.mmdb', 'geoip.dat', 'geosite.dat', 'runtime.yaml']) {
+      const input = name === 'runtime.yaml' ? configPath : join(source, name);
+      if (name !== 'runtime.yaml' && !existsSync(input)) continue;
+      if (!lstatSync(input).isFile()) throw new Error(`Invalid input file: ${name}`);
+      const { stdout } = await execFileAsync('/bin/cat', [input], {
+        uid, gid, encoding: 'buffer', timeout: 3000, maxBuffer: 128 * 1024 * 1024
+      });
+      const dest = join(dir, name);
+      writeFileSync(dest + '.tmp', stdout, { mode: 0o600 });
+      renameSync(dest + '.tmp', dest);
+    }
+    return dir;
+  }
+
+  private async startChild(body: Record<string, unknown>): Promise<number> {
+    if (this.child) {
+      validateStartRequest(body, this.options.config);
+      await this.stopChild();
+    }
+    // Resolve paths after queuing and after the previous process has exited.
+    const req = validateStartRequest(body, this.options.config);
+    const workDir = await this.prepareWorkDir(req.workDir, req.configPath);
     mkdirSync(this.logDir, { recursive: true, mode: 0o750 });
     const out = openSync(join(this.logDir, 'mihomo.stdout.log'), 'a', 0o640);
     let err: number | undefined;
     try {
       err = openSync(join(this.logDir, 'mihomo.stderr.log'), 'a', 0o640);
-      const child = spawn(req.binaryPath, ['-d', req.workDir, '-f', req.configPath], {
+      const child = spawn(req.binaryPath, ['-d', workDir, '-f', join(workDir, 'runtime.yaml')], {
         detached: false,
         stdio: ['ignore', out, err]
       });
       this.child = child;
       this.activeBinary = req.binaryPath;
-      this.activeWorkDir = req.workDir;
       child.once('close', () => {
         if (this.child === child) {
           this.child = undefined;
-          repairWorkDirOwnership(req.workDir, this.options.config.ownerUid, this.options.config.ownerGid);
+          this.activeBinary = undefined;
         }
       });
       return await new Promise<number>((resolvePid, reject) => {
@@ -404,8 +389,7 @@ export class PrivilegedDaemon {
       }
       if (method === 'POST' && (url === '/start' || url === '/restart')) {
         const body = await readJsonBody(req);
-        const validated = validateStartRequest(body, this.options.config);
-        const pid = await this.serialize(() => this.startChild(validated));
+        const pid = await this.serialize(() => this.startChild(body));
         sendJson(res, 200, { pid });
         return;
       }
@@ -427,6 +411,7 @@ export class PrivilegedDaemon {
     } catch (error) {
       const err = error as Error & { statusCode?: number };
       const code = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+      if (!this.server) res.setHeader('Connection', 'close');
       sendJson(res, code, { error: err.message || 'Daemon request failed' });
     }
   }
@@ -459,19 +444,13 @@ export class PrivilegedDaemon {
   }
 
   async close(): Promise<void> {
-    await this.serialize(() => this.stopChild());
     const server = this.server;
+    if (!server) return;
     this.server = undefined;
-    if (server) {
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-    }
-    try {
-      if (existsSync(this.options.socketPath) && lstatSync(this.options.socketPath).isSocket()) {
-        unlinkSync(this.options.socketPath);
-      }
-    } catch {
-      // Ignore cleanup errors on exit.
-    }
+    const closed = new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    await this.pending;
+    await this.stopChild();
+    await closed;
   }
 }
 
@@ -498,7 +477,7 @@ if (isDirectRun) {
         daemonScriptSource: fileURLToPath(import.meta.url),
         mihomoBinarySource: resolve(mihomoBinarySource),
         allowedWorkDir: resolve(allowedWorkDir),
-        nodePath: cliFlag('node-path') ?? process.execPath,
+        nodeArchive: resolve(cliFlag('node-archive') ?? join(dirname(fileURLToPath(import.meta.url)), '../vendor/daemon-node.tar.gz')),
         ownerUid: uidRaw !== undefined ? Number(uidRaw) : undefined,
         ownerGid: gidRaw !== undefined ? Number(gidRaw) : undefined,
         supportDir,

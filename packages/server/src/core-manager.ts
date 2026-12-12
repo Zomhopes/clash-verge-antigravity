@@ -81,6 +81,7 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
   const tokenFile = shellQuote(join(DAEMON_SUPPORT_DIR, 'token'));
   const socketFile = shellQuote(DAEMON_SOCKET_PATH);
   const daemonPlist = shellQuote(`/Library/LaunchDaemons/${LAUNCH_DAEMON_LABEL}.plist`);
+  const curl = `printf 'x-clash-daemon-token: %s\\n' "$TOKEN" | /usr/bin/curl -q -fsS -H @-`;
   const startPayload = shellQuote(JSON.stringify({ workDir, configPath }));
   const lines = [
     '#!/bin/sh',
@@ -117,7 +118,7 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
       `  TOKEN=$(/bin/cat ${tokenFile} | /usr/bin/tr -d '\\r\\n')`,
       '  SVC_ESC=$(printf \'%s\' "$SVC" | /usr/bin/sed \'s/\\\\/\\\\\\\\/g; s/"/\\\\"/g\')',
       `  PAYLOAD=$(printf '{"enable":true,"service":"%s","host":"%s","port":%d,"bypass":%s}' "$SVC_ESC" ${shellQuote(host)} ${settings.mixedPort} ${shellQuote(bypassJson)})`,
-      `  /usr/bin/curl -fsS --max-time 3 --unix-socket ${socketFile} -H "x-clash-daemon-token: $TOKEN" -H "content-type: application/json" -X POST http://localhost/sysproxy -d "$PAYLOAD" >/dev/null 2>&1 || true`,
+      `  ${curl} --max-time 3 --unix-socket ${socketFile} -H "content-type: application/json" -X POST http://localhost/sysproxy -d "$PAYLOAD" >/dev/null 2>&1 || true`,
       'else',
       `  /usr/sbin/networksetup -setwebproxy "$SVC" ${hostQuoted} ${portQuoted} 2>/dev/null || true`,
       '  /usr/sbin/networksetup -setwebproxystate "$SVC" on 2>/dev/null || true',
@@ -132,11 +133,11 @@ export function generateLaunchAgentRunner(binaryPath: string, workDir: string, c
   lines.push(
     `if [ -S ${socketFile} ] && [ -r ${tokenFile} ]; then`,
     `  TOKEN=$(/bin/cat ${tokenFile} | /usr/bin/tr -d '\\r\\n')`,
-    `  STATUS=$(/usr/bin/curl -fsS --max-time 3 --unix-socket ${socketFile} -H "x-clash-daemon-token: $TOKEN" http://localhost/status 2>/dev/null || true)`,
+    `  STATUS=$(${curl} --max-time 3 --unix-socket ${socketFile} http://localhost/status 2>/dev/null || true)`,
     '  case "$STATUS" in',
     '    *\'"mihomoRunning":true\'*) exit 0 ;;',
     '  esac',
-    `  if /usr/bin/curl -fsS --max-time 5 --unix-socket ${socketFile} -H "x-clash-daemon-token: $TOKEN" -H "content-type: application/json" -X POST http://localhost/start -d ${startPayload} >/dev/null 2>&1; then`,
+    `  if ${curl} --max-time 5 --unix-socket ${socketFile} -H "content-type: application/json" -X POST http://localhost/start -d ${startPayload} >/dev/null 2>&1; then`,
     '    exit 0',
     '  fi',
     'fi',
@@ -185,8 +186,7 @@ export function parseManagedMihomoPids(
     const command = match[3] ?? '';
     if (!Number.isSafeInteger(pid) || pid <= 1 || excluded.has(pid)) continue;
     if (options?.currentUid !== undefined && uid !== options.currentUid) continue;
-    if (command.includes(' -t ')) continue;
-    if (!command.includes(expectedArgs)) continue;
+    if (!command.endsWith(`/mihomo${expectedArgs}`)) continue;
     pids.push(pid);
   }
   return pids;
@@ -245,7 +245,6 @@ export class CoreManager {
   private async withProcessLock<T>(action: () => Promise<T>, timeoutMs = 15000): Promise<T> {
     const lockPath = join(this.paths.dataDir, 'core-op.lock');
     const token = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
-    const staleLockMs = 20000;
     const deadline = Date.now() + timeoutMs;
     let acquired = false;
     mkdirSync(this.paths.dataDir, { recursive: true });
@@ -265,8 +264,7 @@ export class CoreManager {
           const raw = readFileSync(lockPath, 'utf8');
           const parsed = JSON.parse(raw) as { pid?: number; startedAt?: number };
           const ownerAlive = typeof parsed.pid === 'number' && isProcessAlive(parsed.pid);
-          const ageMs = typeof parsed.startedAt === 'number' ? Date.now() - parsed.startedAt : 0;
-          if (!ownerAlive || ageMs > staleLockMs) stale = true;
+          stale = !ownerAlive;
         } catch (readErr) {
           if ((readErr as NodeJS.ErrnoException).code === 'ENOENT') continue;
           try {
@@ -277,12 +275,11 @@ export class CoreManager {
           }
         }
         if (stale) {
-          try { rmSync(lockPath, { force: true }); } catch {}
+          rmSync(lockPath, { force: true });
           continue;
         }
         if (Date.now() >= deadline) {
-          try { rmSync(lockPath, { force: true }); } catch {}
-          continue;
+          throw new Error('Timed out waiting for another Mihomo operation');
         }
         await delay(25);
       }
@@ -366,7 +363,7 @@ export class CoreManager {
     }
   }
 
-  private async embeddedPid(settings?: Settings, knownVersion?: string, excludePids?: Iterable<number>): Promise<number | undefined> {
+  private async embeddedPid(settings?: Settings, excludePids?: Iterable<number>): Promise<number | undefined> {
     if (this.child?.pid) return this.child.pid;
     const lock = this.store.readLock();
     if (lock?.hostingMode === 'embedded' && signal(lock.pid, 0)) {
@@ -379,7 +376,7 @@ export class CoreManager {
         const code = (error as NodeJS.ErrnoException).code;
         if ((code === 'EPERM' || code === 'EACCES') && settings
           && lock.controllerUrl === `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`
-          && (knownVersion ?? await this.version(settings))) return lock.pid;
+          && await this.version(settings)) return lock.pid;
       }
     }
     const orphans = await this.findManagedOrphanPids(excludePids);
@@ -395,19 +392,20 @@ export class CoreManager {
   }
 
   async getStatus(settings: Settings): Promise<CoreStatus> {
-    const [version, agent, daemon, ports] = await Promise.all([
-      this.version(settings, 1000),
+    const [agent, daemon, ports] = await Promise.all([
       this.agentStatus(),
       this.daemonDelegate?.getPid(),
       this.checkProxyPorts(settings)
     ]);
     const excludePids = [daemon, agent.pid].filter((p): p is number => typeof p === 'number' && p > 0);
-    const embedded = await this.embeddedPid(settings, version, excludePids);
+    const embedded = await this.embeddedPid(settings, excludePids);
     const lock = this.store.readLock();
     const controllerUrl = `http://${controllerAddress(settings.controllerHost, settings.controllerPort)}`;
     const hostingMode = daemon ? 'launch_daemon' : agent.loaded ? 'launch_agent'
       : embedded ? 'embedded' : await this.resolveDesiredMode(settings);
     const pid = daemon ?? (agent.loaded ? agent.pid : embedded);
+    // A foreign listener can also answer /version. Never send credentials just to probe a port.
+    const version = pid ? await this.version(settings) : '';
     const portWarning = version ? this.formatMissingPortError(settings, ports) : undefined;
     return {
       running: !!version, hostingMode, version, pid, controllerUrl, mixedPort: settings.mixedPort,
@@ -459,14 +457,13 @@ export class CoreManager {
       try { rmSync(this.paths.launchAgentPlist, { force: true }); } catch {}
     }
     this.settings = settings;
-    const [controllerVersion, controllerPortBusy, mixedBusy, httpBusy, socksBusy] = await Promise.all([
-      this.version(settings, 500),
+    const [controllerPortBusy, mixedBusy, httpBusy, socksBusy] = await Promise.all([
       isTcpPortListening(settings.controllerHost, settings.controllerPort, 300),
       isTcpPortListening('127.0.0.1', settings.mixedPort, 300),
       settings.httpPort ? isTcpPortListening('127.0.0.1', settings.httpPort, 300) : Promise.resolve(false),
       settings.socksPort ? isTcpPortListening('127.0.0.1', settings.socksPort, 300) : Promise.resolve(false)
     ]);
-    if (controllerVersion || controllerPortBusy) {
+    if (controllerPortBusy) {
       return {
         ...await this.getStatus(settings),
         running: false,
@@ -623,7 +620,7 @@ export class CoreManager {
 
   private async stopEmbedded(settings = this.settings, excludePids?: Iterable<number>, clearEmbeddedLock = false): Promise<void> {
     const targets = new Set<number>();
-    const tracked = await this.embeddedPid(settings, undefined, excludePids);
+    const tracked = await this.embeddedPid(settings, excludePids);
     if (tracked) targets.add(tracked);
     for (const orphan of await this.findManagedOrphanPids(excludePids)) {
       targets.add(orphan);
@@ -664,7 +661,7 @@ export class CoreManager {
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline) {
           const [ctlUp, proxyUp] = await Promise.all([
-            this.version(settings, 200),
+            isTcpPortListening(settings.controllerHost, settings.controllerPort, 200),
             isTcpPortListening('127.0.0.1', settings.mixedPort, 200)
           ]);
           if (!ctlUp && !proxyUp) break;
@@ -740,7 +737,10 @@ export class CoreManager {
             throw new Error(`${item.label} port ${item.port} is already in use by another app. Close it or change the port in Settings.`);
           }
         }
-        await this.api(settings).reloadConfig(this.paths.runtimeConfigFile, true);
+        const config = targetMode === 'launch_daemon'
+          ? { payload: readFileSync(this.paths.runtimeConfigFile, 'utf8') }
+          : { path: this.paths.runtimeConfigFile };
+        await this.api(settings).reloadConfig(config, true);
         this.settings = settings;
         const lock = this.store.readLock();
         if (lock) {
@@ -749,11 +749,7 @@ export class CoreManager {
         return this.getStatus(settings);
       }
       if (controllerChanged && prev && (prev.controllerHost !== settings.controllerHost || prev.controllerPort !== settings.controllerPort)) {
-        const [ctrlVer, ctrlBusy] = await Promise.all([
-          this.version(settings, 400),
-          isTcpPortListening(settings.controllerHost, settings.controllerPort, 300)
-        ]);
-        if (ctrlVer || ctrlBusy) {
+        if (await isTcpPortListening(settings.controllerHost, settings.controllerPort, 300)) {
           throw new Error(`Mihomo controller port ${settings.controllerPort} is already in use`);
         }
       }

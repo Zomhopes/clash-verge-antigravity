@@ -88,7 +88,7 @@ export class ProfileManager {
     try {
       next = new URL(location, base);
     } catch {
-      throw new Error(`Invalid redirect location: ${location}`);
+      throw new Error('Invalid redirect location');
     }
     if (next.protocol !== 'http:' && next.protocol !== 'https:') {
       throw new Error(`Blocked redirect to unsupported protocol: ${next.protocol}`);
@@ -125,7 +125,7 @@ export class ProfileManager {
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
-          res.resume();
+          res.destroy();
           clearTimeout(timeout);
           let nextUrl: URL;
           try {
@@ -180,7 +180,7 @@ export class ProfileManager {
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (location && [301, 302, 303, 307, 308].includes(status) && redirectsLeft > 0) {
-          res.resume();
+          res.destroy();
           clearTimeout(timeout);
           let nextUrl: URL;
           try {
@@ -298,10 +298,21 @@ export class ProfileManager {
 
   private async apply(content: string | null, profile: ProfileItem | null): Promise<CoreStatus> {
     const settings = this.store.loadSettings();
+    const runtime = this.paths.runtimeConfigFile;
+    const previous = existsSync(runtime) ? readFileSync(runtime, 'utf8') : null;
     const result = await applyRuntimeConfig(this.paths, this.coreManager, settings, content, profile, this.overrideHook);
     if (!result.ok) throw new Error(result.validationOutput.trim() || result.error);
-    const core = await this.coreManager.reloadOrRestart(settings, false);
-    if (!core.running) throw new Error(core.lastError || 'Mihomo did not start');
+    let core: CoreStatus;
+    try {
+      core = await this.coreManager.reloadOrRestart(settings, false);
+      if (!core.running || core.lastError) throw new Error(core.lastError || 'Mihomo did not start');
+    } catch (error) {
+      if (existsSync(runtime) && readFileSync(runtime, 'utf8') === result.yamlText) {
+        if (previous === null) rmSync(runtime, { force: true });
+        else writeFileAtomic(runtime, previous);
+      }
+      throw error;
+    }
     const api = new MihomoApiClient(() => ({
       host: settings.controllerHost, port: settings.controllerPort, secret: settings.controllerSecret
     }));
