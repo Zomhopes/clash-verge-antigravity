@@ -11,13 +11,16 @@
 pnpm install
 ```
 
-3. 运行类型检查、构建和测试，确认基线环境正常：
+3. 准备运行时资源，然后构建并运行测试。集成测试会读取构建产物。
 
 ```bash
+pnpm prepare:assets
 pnpm typecheck
 pnpm build
 pnpm test
 ```
+
+升级特权服务专用 Node.js 时，核对官方发布包的校验清单，同步更新 [runtime.json](./packages/daemon/src/runtime.json) 的版本及两个 macOS 架构的 `.tar.gz` SHA-256。重新执行 `pnpm prepare:assets` 和 `pnpm build`。安装脚本会再次校验归档，不接受外部 Node 路径。
 
 ## 分支与提交规范
 
