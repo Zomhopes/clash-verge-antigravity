@@ -48,22 +48,18 @@ This project is organized as a `pnpm` monorepo:
 
 ### Option 1: Download & Drag-and-Drop Install (Recommended, No Build Required)
 
-Best for most users—no `pnpm` or manual build required (only **Node.js >= 22** is needed locally):
+The **v1.0.0** installation archive is available only for **Apple Silicon (arm64)**. Install **Node.js 22 or later** first. Intel Mac users can build from source using Option 2.
 
-1. **Download the pre-packaged plugin**: Go to the **GitHub Releases** page and download the archive matching your Mac architecture, then unzip it:
-   - Apple Silicon (M1 / M2 / M3 / M4): `clashtool-v*-darwin-arm64.zip`
-   - Intel Mac: `clashtool-v*-darwin-x64.zip`
-   - Unzipping produces a self-contained `clashtool` folder (including Mihomo, Geo assets, a dedicated Node.js runtime for the privileged service, and the plugin UI).
+1. [Download clashtool-v1.0.0-darwin-arm64.zip](https://github.com/Zomhopes/clashtool/releases/download/v1.0.0/clashtool-v1.0.0-darwin-arm64.zip). This security update keeps the original version number. Download it again if you installed the earlier build. Run the following command in the download directory and compare the SHA-256 with the [release notes](https://github.com/Zomhopes/clashtool/releases/tag/v1.0.0). If it matches, unzip the archive to get the `clashtool` folder.
+   ```bash
+   shasum -a 256 clashtool-v1.0.0-darwin-arm64.zip
+   ```
 2. **Open Antigravity's plugins folder**: In Finder, press `Cmd + Shift + G`, enter the path below, and press Enter (create the folder if it does not exist yet):
    ```text
    ~/.gemini/config/plugins
    ```
 3. **Drag and drop**: Drag the extracted `clashtool` folder directly into `~/.gemini/config/plugins/` (the resulting path should be `~/.gemini/config/plugins/clashtool/plugin.json`).
-4. **Clear macOS quarantine (if Gatekeeper blocks the bundled core)**: On first launch, if macOS warns about an unverified developer, run once in Terminal:
-   ```bash
-   xattr -dr com.apple.quarantine ~/.gemini/config/plugins/clashtool
-   ```
-5. Restart Antigravity and confirm that **Clashtool** is enabled in **Plugins Manager**. Open the plugin from the sidebar or auxiliary pane, import a subscription, and enable **System Proxy**. For passwordless proxy switching or TUN mode, install the optional service under **Settings → Privileged Service**.
+4. Restart Antigravity and confirm that **Clashtool** is enabled in **Plugins Manager**. Open the plugin from the sidebar or auxiliary pane, import a subscription, and enable **System Proxy**. For passwordless proxy switching or TUN mode, install the optional service under **Settings → Privileged Service**.
 
 ---
 

@@ -22,6 +22,10 @@ pnpm test
 
 升级特权服务专用 Node.js 时，核对官方发布包的校验清单，同步更新 [runtime.json](./packages/daemon/src/runtime.json) 的版本及两个 macOS 架构的 `.tar.gz` SHA-256。重新执行 `pnpm prepare:assets` 和 `pnpm build`。安装脚本会再次校验归档，不接受外部 Node 路径。
 
+## 验证发布包
+
+在 Apple Silicon Mac 上执行 `pnpm package:plugin` 生成完整安装包。核对 `plugin.json` 的版本号、内置 Mihomo 和 Node.js 的架构，再用 `shasum -a 256` 计算 ZIP 校验值。将安装包上传到 GitHub Release，并在发布说明中列出对应的提交和校验值。仓库只跟踪源码和文档。
+
 ## 分支与提交规范
 
 - 请从 `main` 分支切出特性或修复分支，命名建议如 `feat/<topic>`、`fix/<topic>` 或 `docs/<topic>`。

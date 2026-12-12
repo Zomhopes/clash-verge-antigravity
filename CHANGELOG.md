@@ -4,7 +4,9 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.0.0] - 2026-12-12
+
+2026-12-10 首次发布，2026-12-12 在同一版本下更新了源码和 Apple Silicon 安装包。请重新下载 [v1.0.0](https://github.com/Zomhopes/clashtool/releases/tag/v1.0.0) 并核对新的 SHA-256。
 
 ### Added
 - 新增 App Watcher，通过 macOS `NSWorkspace` 监听 Antigravity 启停，支持多实例存活计数和 `--install-watcher` / `--app-watcher` 命令。
@@ -38,9 +40,7 @@
 - 加固端口冲突检测、损坏锁文件/异常配置的启动自愈、路由切换后的跨实例系统代理清理，以及特权守护进程的 `allowedWorkDir` 隔离校验。
 - 修复 UI 中日志级别切换清空、单配置覆写作用域筛选、DNS 覆写关闭保存以及后台常驻守护开关文案。
 
-## [1.0.0] - 2026-12-10
-
-### Added
+### 首次发布（2026-12-10）
 - Monorepo 架构拆分：`@clashtool/shared`、`@clashtool/server`、`@clashtool/daemon`、`@clashtool/ui`。
 - Antigravity 插件清单（`plugin-manifest/`）、资产准备脚本（`scripts/prepare-assets.mjs`）与安装脚本（`scripts/install-plugin.mjs`）。
 - Mihomo 内核管理、订阅管理、YAML/JS 覆写引擎、节点测速、系统代理、LaunchDaemon 提权守护进程、TUN/DNS、实时遥测面板与 WebDAV 备份。

@@ -48,22 +48,18 @@ Clashtool 是一款 Antigravity 代理管理插件，内置 Mihomo（Clash.Meta�
 
 ### 方式一：直接下载插件包拖入安装（推荐，无需编译）
 
-适合绝大多数用户，无需安装 `pnpm` 或手动编译（仅需本机已安装 **Node.js >= 22**）：
+本次 **v1.0.0** 只提供 **Apple Silicon（arm64）** 安装包。请先安装 **Node.js 22 或更高版本**。Intel Mac 用户可按方式二从源码构建。
 
-1. **下载预打包插件**：前往本仓库的 **GitHub Releases** 页面，下载对应你 Mac 芯片架构的完整插件包并解压：
-   - Apple Silicon（M1 / M2 / M3 / M4）：`clashtool-v*-darwin-arm64.zip`
-   - Intel Mac：`clashtool-v*-darwin-x64.zip`
-   - 解压后会得到一个完整的 `clashtool` 文件夹（已内置 Mihomo 内核、Geo 数据、特权服务专用 Node.js 和插件界面）。
+1. [下载 clashtool-v1.0.0-darwin-arm64.zip](https://github.com/Zomhopes/clashtool/releases/download/v1.0.0/clashtool-v1.0.0-darwin-arm64.zip)。本次安全更新沿用原版本号，已安装旧版的用户也需要重新下载。可在下载目录运行以下命令，与[发布说明](https://github.com/Zomhopes/clashtool/releases/tag/v1.0.0)中的 SHA-256 核对。一致后解压，得到 `clashtool` 文件夹。
+   ```bash
+   shasum -a 256 clashtool-v1.0.0-darwin-arm64.zip
+   ```
 2. **打开 Antigravity 插件目录**：打开 macOS 访达（Finder），按下快捷键 `Cmd + Shift + G`，输入以下路径并回车（如果目录不存在，请先新建）：
    ```text
    ~/.gemini/config/plugins
    ```
 3. **直接拖入安装**：将解压得到的 `clashtool` 文件夹直接拖入 `~/.gemini/config/plugins/` 中（最终路径应为 `~/.gemini/config/plugins/clashtool/plugin.json`）。
-4. **解除 macOS 安全隔离（如系统拦截内置内核）**：如果首次启动时 macOS 提示无法验证开发者，在终端执行一次：
-   ```bash
-   xattr -dr com.apple.quarantine ~/.gemini/config/plugins/clashtool
-   ```
-5. 重启 Antigravity，在 **Plugins Manager** 中确认 **Clashtool** 已启用。从侧边栏或辅助栏打开插件，导入订阅并开启系统代理。如需免密切换代理或使用 TUN，可在 **设置 → 特权系统服务** 中安装可选服务。
+4. 重启 Antigravity，在 **Plugins Manager** 中确认 **Clashtool** 已启用。从侧边栏或辅助栏打开插件，导入订阅并开启系统代理。如需免密切换代理或使用 TUN，可在 **设置 → 特权系统服务** 中安装可选服务。
 
 ---
 
